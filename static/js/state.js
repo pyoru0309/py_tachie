@@ -56,6 +56,9 @@ export const state = {
   playbackVideoLayerAudioFetching: new Map(),
   // src → {url, mapInfo} の memoize。同 src の audio element はこれを共有する。
   playbackVideoLayerAudioInfo: new Map(),
+  // clean PCM が取れない src (音声ストリーム無し / 生成失敗) の memoize。
+  // 覚えておかないと preview の build ごとに再 fetch → サーバで ffmpeg が毎回走る。
+  playbackVideoLayerAudioUnavailable: new Set(),
   editorTarget: "cut", // "cut" | "telop" | "soundEffect" | "videoLayer" — 右パネルが何を編集しているか
   playbackTimer: null,
   playbackAudio: null,

@@ -3844,6 +3844,11 @@ def get_clean_pcm_info(path: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not video_path or not video_path.exists():
         raise HTTPException(status_code=404, detail="Video not found")
+    # 音声ストリームの無い動画 (AI 生成動画など) は ffmpeg を起動せずに「音声なし」を返す。
+    # prepare_clean_pcm に渡すと `-map 0:a:0` が必ず失敗し、警告ログと 400 が毎回出る。
+    meta = video_metadata(video_path)
+    if meta is not None and not meta.get("hasAudio"):
+        return {"path": path, "url": None, "mapInfo": None, "hasAudio": False}
     result = prepare_clean_pcm(video_path)
     if result is None:
         raise HTTPException(

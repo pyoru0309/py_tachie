@@ -1174,14 +1174,28 @@ async function _fetchCleanPcmInfo(src) {
   if (state.playbackVideoLayerAudioInfo.has(src)) {
     return state.playbackVideoLayerAudioInfo.get(src);
   }
+  if (state.playbackVideoLayerAudioUnavailable.has(src)) return null;
+  // 素材メタで音声ストリーム無しと分かっていれば fetch しない。
+  if (state.videoLayerDurations.get(src)?.hasAudio === false) {
+    state.playbackVideoLayerAudioUnavailable.add(src);
+    return null;
+  }
   const pending = state.playbackVideoLayerAudioFetching.get(src);
   if (pending) return pending;
   const p = (async () => {
     try {
       const res = await fetch(`/api/clean-pcm-info?path=${encodeURIComponent(src)}`);
-      if (!res.ok) return null;
+      // 4xx は素材側の問題 (音声無し / 生成失敗) なので覚えておく。5xx・通信失敗は
+      // 一時的な可能性があるので次の build で再試行する。
+      if (!res.ok) {
+        if (res.status < 500) state.playbackVideoLayerAudioUnavailable.add(src);
+        return null;
+      }
       const data = await res.json();
-      if (!data || !data.url || !data.mapInfo) return null;
+      if (!data || !data.url || !data.mapInfo) {
+        state.playbackVideoLayerAudioUnavailable.add(src);
+        return null;
+      }
       const info = { url: String(data.url), mapInfo: data.mapInfo };
       state.playbackVideoLayerAudioInfo.set(src, info);
       // 停止中なら preview を 1 回再発火して audio を attach し直す。
@@ -1281,7 +1295,8 @@ async function prepareVideoLayersForPreview(scene, sceneSec, options = {}) {
       if (!state.videoLayerDurations.has(layer.src)) {
         _fetchVideoLayerDuration(layer.src);
       }
-      if (!state.playbackVideoLayerAudioInfo.has(layer.src)) {
+      if (!state.playbackVideoLayerAudioInfo.has(layer.src)
+          && !state.playbackVideoLayerAudioUnavailable.has(layer.src)) {
         _fetchCleanPcmInfo(layer.src);
       }
     }
