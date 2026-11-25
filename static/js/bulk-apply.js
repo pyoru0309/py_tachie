@@ -28,6 +28,7 @@ export const TELOP_DEFAULT_LABELS = {
   color: "文字色",
   outlineWidth: "アウトライン",
   outlineColor: "アウトライン色",
+  opacity: "不透明度",
   letterSpacing: "文字間",
   lineSpacing: "行間",
   writingMode: "書字方向",

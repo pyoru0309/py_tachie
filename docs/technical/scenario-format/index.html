@@ -2286,8 +2286,20 @@
 <td>文字揃え。<code>left</code> / <code>center</code> / <code>right</code></td>
 </tr>
 <tr>
+<td><code>style.opacity</code></td>
+<td>テロップ全体の不透明度 (0〜1)。座布団・影・光彩・アウトラインを含めて 1 回だけ掛かる。キーが無ければ 1 (不透明)</td>
+</tr>
+<tr>
 <td><code>style.charKerning</code></td>
 <td>個別字間。<code>{ "&lt;文字間index&gt;": &lt;delta 1/1000em&gt; }</code> の疎マップ。指定した位置の字間だけを詰める / 空ける。本文編集時はキー位置が自動シフトされる。一括スタイル反映の対象外 (本文ごとに位置が変わるため)。セリフ本文側 (<code>state.textStyle</code>) も同じ <code>charKerning</code> を持つ</td>
+</tr>
+<tr>
+<td><code>style.textSpans</code></td>
+<td>部分書式。<code>[{ "start": 3, "end": 6, "scale": 1.5, "color": "#ff0000" }]</code> の配列。<code>start</code> / <code>end</code> は本文の文字 index (code point 単位・改行も 1 文字・<code>end</code> は含まない)。<code>scale</code> は <code>style.fontSize</code> への倍率 (0.1〜10、等倍は持たない)、<code>color</code> は <code>#rrggbb</code>。範囲は重ならず <code>start</code> 昇順。本文編集時は範囲が自動で追従する。一括スタイル反映の対象外。縦書きでは <code>color</code> のみ有効</td>
+</tr>
+<tr>
+<td><code>style.lineGaps</code></td>
+<td>行別行間。<code>{ "&lt;行index&gt;": &lt;px&gt; }</code> の疎マップで、キー <code>i</code> は「行 i と行 i+1 の間」(0 起点)。値は <code>style.lineSpacing</code> に加算される (−500〜500、0 は持たない)。改行の追加 / 削除でキーが自動シフトされる。一括スタイル反映の対象外</td>
 </tr>
 <tr>
 <td><code>style.textPlate</code></td>

@@ -611,7 +611,7 @@ function getSegmenter() {
   return null;
 }
 
-function splitGraphemes(text) {
+export function splitGraphemes(text) {
   const seg = getSegmenter();
   if (seg) {
     const out = [];

@@ -23,8 +23,9 @@
 
 import { drawCaptionClip, releaseTextScratch } from "./text-core.js";
 import { verticalGlyphsEpoch } from "./text-vertical.js";
-import { getEffectPreset, resolveRuntimeFlags } from "./text-effects.js";
+import { getEffectPreset, resolveRuntimeFlags, drawWithGroupAlpha } from "./text-effects.js";
 import { PROJECT_FPS } from "../timecode.js";
+import { isTelopActiveAtSec } from "../scenario.js";
 // 副作用登録: プリセットを全部読み込む。
 import "./text-effects/index.js";
 
@@ -39,10 +40,15 @@ function _resolveKind(clip) {
 // clip の active 判定 (drawCaptionClip 内部でも判定するが、効果適用前に弾きたい)。
 function _isActiveAt(clip, sceneSec) {
   if (!clip || typeof clip !== "object") return false;
-  const start = (Number(clip.startFrame) || 0) / PROJECT_FPS;
-  const dur = (Number(clip.durationFrame) || 0) / PROJECT_FPS;
-  if (dur <= 0) return false;
-  return sceneSec >= start && sceneSec < start + dur;
+  return isTelopActiveAtSec(clip, sceneSec);
+}
+
+// style.opacity (0〜1、未指定は 1)。
+function _clipOpacity(clip) {
+  const raw = clip?.style?.opacity;
+  if (raw == null || raw === "") return 1;
+  const v = Number(raw);
+  return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 1;
 }
 
 function _clipDurationSec(clip) {
@@ -67,7 +73,9 @@ function _resolveAnimationLayer(clip, slotKey, sceneSec) {
   const params = entry.params || {};
   const start = _clipStartSec(clip);
   const dur = _clipDurationSec(clip);
-  const elapsed = sceneSec - start;
+  // 表示判定は整数フレーム。先頭フレームの sceneSec は丸め誤差で start を僅かに
+  // 下回ることがあるので 0 に揃える (負のままだと in アニメが外れて 1 フレーム素で出る)。
+  const elapsed = Math.max(0, sceneSec - start);
   if (slotKey === "in") {
     if (elapsed < 0) return null;
     // ★ durSec の解釈: プリセット側に durSec が定義されている場合のみ「durSec を
@@ -109,7 +117,7 @@ function _resolveEffect(clip, sceneSec) {
   const preset = getEffectPreset(id);
   if (!preset) return null;
   const params = clip?.effectParams || {};
-  const elapsed = sceneSec - _clipStartSec(clip);
+  const elapsed = Math.max(0, sceneSec - _clipStartSec(clip));
   return { preset, params, slot: "effect", localSec: elapsed };
 }
 
@@ -174,7 +182,8 @@ export function drawTextClip(ctx, clip, sceneSec, _frameIdx, context) {
       inner,
     );
   }
-  next(ctx);
+  // 不透明度はテロップ全体に 1 回だけ掛ける (drawWithGroupAlpha の注記参照)。
+  drawWithGroupAlpha(ctx, _clipOpacity(clip), next);
   return true;
 }
 
@@ -285,6 +294,7 @@ function _staticClipFingerprint(clip) {
     clip.position, clip.x ?? "", clip.y ?? "",
     s.fontSize, s.fontFamily, s.fontWeight,
     s.color, s.outlineColor, s.outlineWidth,
+    s.opacity ?? "",
     s.boxBackgroundColor ?? "", s.boxOpacity ?? "",
     s.boxPaddingX ?? "", s.boxPaddingY ?? "",
     // ★ 座布団 (text plate)。キー数が多いので JSON 丸ごと。
@@ -298,6 +308,9 @@ function _staticClipFingerprint(clip) {
     s.writingMode === "vertical" ? `v${verticalGlyphsEpoch()}` : "",
     // ★ R8: 個別文字間カーニング (fingerprint 漏れがあると編集が反映されない)
     s.charKerning ? JSON.stringify(s.charKerning) : "",
+    // ★ 部分書式 (範囲ごとのサイズ・色) / 行別行間
+    s.textSpans ? JSON.stringify(s.textSpans) : "",
+    s.lineGaps ? JSON.stringify(s.lineGaps) : "",
     s.glow ? `g${s.glow.enabled ? 1 : 0}:${s.glow.color}:${s.glow.blurPx}:${s.glow.opacity}:${s.glow.intensity ?? 1}` : "",
     s.dropShadow ? `d${s.dropShadow.enabled ? 1 : 0}:${s.dropShadow.color}:${s.dropShadow.blurPx}:${s.dropShadow.offsetX}:${s.dropShadow.offsetY}:${s.dropShadow.opacity}:${s.dropShadow.intensity ?? 1}` : "",
     // ★ 静的 effect / animation も見た目に影響するため含める。

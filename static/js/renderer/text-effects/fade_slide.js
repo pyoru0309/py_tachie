@@ -26,7 +26,7 @@
 //   easing     "ease_out" (default) / "linear" / "ease_in_out"
 // =============================================================================
 
-import { registerEffectPreset } from "../text-effects.js";
+import { registerEffectPreset, drawWithGroupAlpha } from "../text-effects.js";
 
 const DEFAULT_PARAMS = Object.freeze({
   durSec: 0.4,
@@ -100,9 +100,9 @@ function _draw(ctx, params, localSec, slot, baseDraw) {
   const { dx, dy } = _dirOffset(params?.direction || DEFAULT_PARAMS.direction, offMagnitude * sign);
   ctx.save();
   ctx.translate(dx, dy);
-  // 既存 globalAlpha を尊重して掛け合わせる (animation.body と併用時に潰さない)。
-  ctx.globalAlpha = (ctx.globalAlpha ?? 1) * alpha;
-  baseDraw(ctx);
+  // ctx.globalAlpha を下げて描くと影・アウトラインが本体越しに透けるので、
+  // テロップ全体をまとめて alpha 合成する (既存 globalAlpha とは掛け合わせ)。
+  drawWithGroupAlpha(ctx, alpha, baseDraw);
   ctx.restore();
 }
 

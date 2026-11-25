@@ -217,6 +217,9 @@ registerEffectPreset({
     const origOutlineColor = origStyle.outlineColor;
     const origOutlineWidth = origStyle.outlineWidth;
     try {
+      // fill を透明にして管 (stroke) だけで描く効果なので、部分書式の色
+      // (style.textSpans) で fill が塗り直されないよう描画中だけ止める。
+      clip._ignoreSpanColors = true;
       // ─── 1 回目の baseDraw: 多段 halo + 色管 stroke (fill 透明) ───
       origStyle.glow = {
         enabled: true,
@@ -241,6 +244,7 @@ registerEffectPreset({
         baseDraw(ctx);
       }
     } finally {
+      delete clip._ignoreSpanColors;
       origStyle.glow = origGlow;
       origStyle.color = origColor;
       origStyle.outlineColor = origOutlineColor;

@@ -1431,6 +1431,15 @@ dialog::backdrop {
   flex: 1 1 100%;
   font-variant-numeric: tabular-nums;
 }
+/* 部分書式 (範囲選択した文字だけサイズ・色を変える) の行 */
+.text-span-row input[type="number"] {
+  flex: 0 0 auto;
+  width: 76px;
+}
+.text-span-row .color-control {
+  flex: 0 0 auto;
+  width: 150px;
+}
 
 /* R1/R5: 適用範囲スコープ選択ダイアログ */
 .apply-scope-dialog {

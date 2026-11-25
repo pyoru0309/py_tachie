@@ -26,7 +26,7 @@
 //
 // 既存テロップの見た目を 1px も変えないため、関数の中身は telop.js から
 // 機械的に切り出している。state 参照 (telopDefaults / defaultFont) や
-// PROJECT_FPS / telopStartSec の依存も残している。
+// 表示判定 (isTelopActiveAtSec) の依存も残している。
 // =============================================================================
 
 import { state } from "../state.js";
@@ -35,10 +35,20 @@ import {
   fontFamilyCssStack,
   resolveFontWeightCss,
 } from "../font.js";
-import { PROJECT_FPS } from "../timecode.js";
-import { telopStartSec } from "../scenario.js";
-import { telopDurationFrame } from "../scenario.js";
-import { layoutTextRun, measureTextRunWidth, computeOpticalMedianGapForLines, sliceCharKerningByLines } from "./text-layout.js";
+import { isTelopActiveAtSec } from "../scenario.js";
+import {
+  layoutTextRun,
+  measureTextRunWidth,
+  computeOpticalMedianGapForLines,
+  sliceCharKerningByLines,
+  splitGraphemes,
+} from "./text-layout.js";
+import {
+  normalizeTextSpans,
+  sliceTextSpansByLines,
+  normalizeLineGaps,
+  codePointLength,
+} from "./text-spans.js";
 import {
   layoutTextColumn,
   getVerticalStore,
@@ -66,6 +76,19 @@ import {
 //                                      enableOpticalKerning=true のときのみ機能。
 //                                      pop_per_char のように「グリフ単位 transform」を入れる用途。
 //                                      visible:false でそのグリフをスキップ。null/undefined のグリフは通常描画。
+//   lineGaps (任意)                    行別行間。[i] = 行 i と行 i+1 の間 (px)。無ければ全行 lineGap。
+//   richLines (任意)                   部分書式 (範囲ごとのサイズ・色) つきテロップの行レイアウト。
+//                                      [i] = { glyphs: [{ text, x, drawable, fontSpec, color }] }。
+//                                      あるときは他の描画経路を使わず、必ずこのグリフ座標で描く。
+//   useSpanColors (任意)               true のときだけ richLines / vertical.glyphColors の色で塗る。
+//                                      シルエット (光彩・影・アウトライン) は単色で焼くので false のまま。
+
+// 行 i の次の行までの行間 (px)。行別行間が無ければ全行共通の lineGap。
+function _lineGapAfter(params, i) {
+  const gaps = params.lineGaps;
+  return (gaps && gaps[i] != null) ? gaps[i] : params.lineGap;
+}
+
 export function drawTextLines(ctx, params) {
   // 縦書き (params.vertical あり) は専用経路へ。silhouette (glow/影/縁取り) も
   // 同じ params を spread して呼ぶため、この 1 箇所のディスパッチで全効果が縦書き対応になる。
@@ -75,7 +98,7 @@ export function drawTextLines(ctx, params) {
   }
   const {
     textLeft, textTop, lines, baseLineWidths, baseLineAscents, baseLineHeights,
-    baseW, lineGap, outlineWidth, fontSpec, align,
+    baseW, outlineWidth, fontSpec, align,
     fillStyle, strokeStyle, useStroke, letterSpacing,
     enableOpticalKerning = false, opticalKerningHighQuality = false, fontSize = 0,
     glyphTransformFn = null,
@@ -84,6 +107,8 @@ export function drawTextLines(ctx, params) {
     // (個別文字間 charKerningByLine を行ごとに適用するため)。
     useRunLayout = enableOpticalKerning,
     charKerningByLine = null,
+    richLines = null,
+    useSpanColors = false,
   } = params;
   ctx.save();
   ctx.font = fontSpec;
@@ -95,10 +120,13 @@ export function drawTextLines(ctx, params) {
   // ctx.letterSpacing は対応ブラウザ (Chrome 99+, Safari 16.4+) でのみ機能。
   // 未対応時は手動 fallback (1文字ずつ描画) に切り替える。
   const lsPx = Number(letterSpacing) || 0;
-  // optical kerning ON では layoutTextRun の glyph 座標で 1 文字ずつ描くため
-  // ctx.letterSpacing は使わない (二重加算回避)。
+  // run layout (optical kerning ON / 個別字間あり) と部分書式つき (richLines) は
+  // layoutTextRun の glyph 座標で 1 文字ずつ描くため ctx.letterSpacing は使わない。
+  // 設定したままグリフを計測すると measureText の幅に文字間が含まれてしまい、
+  // layoutTextRun が足す文字間と二重になる (しかも計測結果は fontSpec 単位で
+  // キャッシュされるので、同じ書体の他のテロップにまで波及する)。
   let useNativeLetterSpacing = false;
-  if (!enableOpticalKerning) {
+  if (!useRunLayout && !richLines) {
     try {
       if ("letterSpacing" in ctx) {
         ctx.letterSpacing = `${lsPx}px`;
@@ -132,6 +160,23 @@ export function drawTextLines(ctx, params) {
       if (isStroke) ctx.strokeText(str, px, py);
       else ctx.fillText(str, px, py);
     };
+    // グリフ 1 個を transform (glyphTransformFn の戻り値) つきで描く。
+    const paintGlyph = (str, gx, baselineY, t) => {
+      if (t && (t.dx || t.dy || (t.scale != null && t.scale !== 1) || (t.alpha != null && t.alpha !== 1))) {
+        ctx.save();
+        const dx = Number(t.dx) || 0;
+        const dy = Number(t.dy) || 0;
+        const sc = (t.scale != null && Number.isFinite(t.scale)) ? Number(t.scale) : 1;
+        const al = (t.alpha != null && Number.isFinite(t.alpha)) ? Number(t.alpha) : 1;
+        ctx.translate(gx + dx, baselineY + dy);
+        if (sc !== 1) ctx.scale(sc, sc);
+        if (al !== 1) ctx.globalAlpha = (ctx.globalAlpha ?? 1) * al;
+        paint(str, 0, 0);
+        ctx.restore();
+      } else {
+        paint(str, gx, baselineY);
+      }
+    };
     let glyphTopY = textTop + outlineWidth;
     let globalCharIdx = 0;   // 行をまたいだ通し文字インデックス (glyphTransformFn に渡す)
     for (let i = 0; i < lines.length; i += 1) {
@@ -141,7 +186,34 @@ export function drawTextLines(ctx, params) {
       if (align === "right") x = textLeft + outlineWidth + (baseW - lineW);
       else if (align !== "left") x = textLeft + outlineWidth + (baseW - lineW) / 2;
       const bottomY = glyphTopY + baseLineHeights[i];
-      if (useRunLayout) {
+      if (richLines) {
+        // 部分書式: グリフごとに書体サイズ (と本体 fill では色) を切り替えて描く。
+        // サイズの違う文字も同じ alphabetic baseline に載せる (= 行の下端 - 行の descent)。
+        ctx.textBaseline = "alphabetic";
+        const baselineY = bottomY - (baseLineDescents?.[i] ?? 0);
+        let curFont = fontSpec;
+        for (const g of richLines[i].glyphs) {
+          if (g.drawable === false) {
+            globalCharIdx += 1;
+            continue;
+          }
+          const t = glyphTransformFn ? glyphTransformFn(globalCharIdx, g.text) : null;
+          if (t && t.visible === false) {
+            globalCharIdx += 1;
+            continue;
+          }
+          if (g.fontSpec !== curFont) {
+            ctx.font = g.fontSpec;
+            curFont = g.fontSpec;
+          }
+          if (!isStroke && useSpanColors) ctx.fillStyle = g.color || fillStyle;
+          paintGlyph(g.text, x + g.x, baselineY, t);
+          globalCharIdx += 1;
+        }
+        if (curFont !== fontSpec) ctx.font = fontSpec;
+        if (!isStroke && useSpanColors) ctx.fillStyle = fillStyle;
+        ctx.textBaseline = "bottom";
+      } else if (useRunLayout) {
         // run layout: layoutTextRun が決めた glyph[].x で 1 文字ずつ。
         // optical OFF + charKerning のみでも同経路で描く (= 個別文字間を反映)。
         // baseline は手動 letter_spacing 経路と同じ理由で alphabetic に揃える。
@@ -170,20 +242,7 @@ export function drawTextLines(ctx, params) {
             globalCharIdx += 1;
             continue;
           }
-          if (t && (t.dx || t.dy || (t.scale != null && t.scale !== 1) || (t.alpha != null && t.alpha !== 1))) {
-            ctx.save();
-            const dx = Number(t.dx) || 0;
-            const dy = Number(t.dy) || 0;
-            const sc = (t.scale != null && Number.isFinite(t.scale)) ? Number(t.scale) : 1;
-            const al = (t.alpha != null && Number.isFinite(t.alpha)) ? Number(t.alpha) : 1;
-            ctx.translate(gx + dx, baselineY + dy);
-            if (sc !== 1) ctx.scale(sc, sc);
-            if (al !== 1) ctx.globalAlpha = (ctx.globalAlpha ?? 1) * al;
-            paint(g.text, 0, 0);
-            ctx.restore();
-          } else {
-            paint(g.text, gx, baselineY);
-          }
+          paintGlyph(g.text, gx, baselineY, t);
           globalCharIdx += 1;
         }
         ctx.textBaseline = "bottom";
@@ -203,10 +262,31 @@ export function drawTextLines(ctx, params) {
         }
         ctx.textBaseline = "bottom";
       }
-      glyphTopY += baseLineHeights[i] + lineGap + outlineWidth * 2;
+      glyphTopY += baseLineHeights[i] + _lineGapAfter(params, i) + outlineWidth * 2;
     }
   }
   ctx.restore();
+}
+
+// 縦書きの各カラムの左端 X。columns[0] が最右カラム。drawTextColumns と
+// _textBodyRects (座布団) の両方がこれを使う (= 片方だけずれない)。
+// 行別行間 (vertical.colGaps[i] = カラム i と i+1 の間) があれば左から積み上げる。
+function _columnXs(params) {
+  const { textLeft, outlineWidth, vertical } = params;
+  const { columns, colWidth, colGap, colGaps = null } = vertical;
+  const n = columns.length;
+  const xs = new Array(n);
+  const base = textLeft + outlineWidth;
+  if (!colGaps) {
+    const colStride = colWidth + colGap + outlineWidth * 2;
+    for (let i = 0; i < n; i += 1) xs[i] = base + (n - 1 - i) * colStride;
+    return xs;
+  }
+  if (n > 0) xs[n - 1] = base;
+  for (let i = n - 2; i >= 0; i -= 1) {
+    xs[i] = xs[i + 1] + colWidth + (colGaps[i] ?? colGap) + outlineWidth * 2;
+  }
+  return xs;
 }
 
 // 縦書き描画。drawTextLines と同じ contract (stroke→fill 2 パス /
@@ -217,6 +297,9 @@ export function drawTextLines(ctx, params) {
 //   columns: [{ glyphs, height }]   layoutTextColumn の結果 (行順 = 右から)
 //   colWidth                        カラム幅 (= fontSize)
 //   colGap                          カラム間隔 (横書きの lineGap 相当)
+//   colGaps (任意)                  行別行間。[i] = カラム i と i+1 の間。無ければ全カラム colGap
+//   glyphColors (任意)              部分書式の色。[i][グリフ index] = "#rrggbb" | null
+//                                   (params.useSpanColors が true のときだけ使う)
 //   baseH                           最長カラム高さ (align 用)
 //   emAscentRatio                   baseline 位置 = セル上端 + ratio * fontSize
 //   upem                            GSUB vert グリフ (Path2D, フォント座標系) のスケール基準
@@ -228,9 +311,11 @@ function drawTextColumns(ctx, params) {
     fillStyle, strokeStyle, useStroke,
     fontSize = 0,
     glyphTransformFn = null,
+    useSpanColors = false,
     vertical,
   } = params;
-  const { columns, colWidth, colGap, baseH, emAscentRatio, upem, rotatedBaselineShift } = vertical;
+  const { columns, colWidth, baseH, emAscentRatio, upem, rotatedBaselineShift } = vertical;
+  const glyphColors = useSpanColors ? (vertical.glyphColors || null) : null;
   ctx.save();
   ctx.font = fontSpec;
   // 縦書きは常に per-glyph 描画なので、共通ベースライン (alphabetic) で統一する。
@@ -245,7 +330,7 @@ function drawTextColumns(ctx, params) {
     ctx.miterLimit = 2;
   }
   const nCols = columns.length;
-  const colStride = colWidth + colGap + outlineWidth * 2;
+  const colXs = _columnXs(params);
   const pathScale = fontSize / (upem || 1000);
   // 横書きと同じ「全グリフ stroke → 全グリフ fill」の 2 パス (穴/スジ対策)。
   const phases = doStroke ? ["stroke", "fill"] : ["fill"];
@@ -255,12 +340,14 @@ function drawTextColumns(ctx, params) {
     for (let i = 0; i < nCols; i += 1) {
       const col = columns[i];
       // 1 行目 (columns[0]) が最右カラム
-      const colX = textLeft + outlineWidth + (nCols - 1 - i) * colStride;
+      const colX = colXs[i];
       let colTop = textTop + outlineWidth;
       // align は縦書きでは「カラム内の縦位置」: left=上 / center=中央 / right=下
       if (align === "right") colTop += baseH - col.height;
       else if (align !== "left") colTop += (baseH - col.height) / 2;
-      for (const g of col.glyphs) {
+      const colColors = (!isStroke && glyphColors) ? glyphColors[i] : null;
+      for (let gi = 0; gi < col.glyphs.length; gi += 1) {
+        const g = col.glyphs[gi];
         if (!g.drawable) {
           globalCharIdx += 1;
           continue;
@@ -278,6 +365,7 @@ function drawTextColumns(ctx, params) {
         const baselineY = cellTop + emAscentRatio * fontSize;
         ctx.save();
         if (al !== 1) ctx.globalAlpha = (ctx.globalAlpha ?? 1) * al;
+        if (colColors && colColors[gi]) ctx.fillStyle = colColors[gi];
         if (g.entry) {
           // フォント自身の縦書き代替字形 (GSUB vert)。Path2D はフォント座標系
           // (y-up, upem スケール) なので translate + scale(s, -s) で描く。
@@ -536,19 +624,19 @@ export function resolveTextPlate(style) {
 function _textBodyRects(params) {
   const {
     textLeft, textTop, lines, baseLineWidths, baseLineHeights,
-    baseW, lineGap, outlineWidth, align, vertical,
+    baseW, outlineWidth, align, vertical,
   } = params;
   const rects = [];
   const lineIsEmpty = (i) => !String(lines?.[i] ?? "").trim();
   if (vertical) {
     // 縦書き: 1 行 = 1 カラム。columns[0] が最右カラム (drawTextColumns と同じ)。
-    const { columns, colWidth, colGap, baseH } = vertical;
+    const { columns, colWidth, baseH } = vertical;
     const nCols = columns.length;
-    const colStride = colWidth + colGap + outlineWidth * 2;
+    const colXs = _columnXs(params);
     const blockY = textTop + outlineWidth;
     for (let i = 0; i < nCols; i += 1) {
       const col = columns[i];
-      const colX = textLeft + outlineWidth + (nCols - 1 - i) * colStride;
+      const colX = colXs[i];
       let colTop = blockY;
       if (align === "right") colTop += baseH - col.height;
       else if (align !== "left") colTop += (baseH - col.height) / 2;
@@ -573,7 +661,7 @@ function _textBodyRects(params) {
       uniformX: blockX, uniformW: baseW,
       empty: lineIsEmpty(i),
     });
-    top += baseLineHeights[i] + lineGap + outlineWidth * 2;
+    top += baseLineHeights[i] + _lineGapAfter(params, i) + outlineWidth * 2;
   }
   return rects;
 }
@@ -678,14 +766,137 @@ export function paintTextPlate(ctx, rects, plate) {
 // 戻り値 false: telop が `timelineSec` 範囲外、または text が空。呼び出し側で
 // active set 計算済みのときは active 配列を渡せばこのチェックはスキップされる
 // (ただし内部の二重判定は維持: §10.1 で書いたとおり既存挙動互換のため)。
+// 行内容に依存しない font 固有の行メトリクス (ascent / descent)。
+// actualBoundingBoxAscent は「その行に含まれる文字のうち最も高いグリフの上端」を返す
+// ため、Latin だけの行と漢字を含む行で ascent が変わってしまい、行ごとに baseline 位置が
+// ぶれる。Pillow 側 (font.getmetrics) は font 固有値を使うので、Canvas 側も
+// fontBoundingBoxAscent/Descent に揃える (Safari 11.1+ / Chrome 87+ / Firefox 116+)。
+function _fontBoxMetrics(m, fontSize) {
+  const ascent = Number.isFinite(m.fontBoundingBoxAscent)
+    ? m.fontBoundingBoxAscent
+    : Number.isFinite(m.actualBoundingBoxAscent)
+      ? m.actualBoundingBoxAscent
+      : fontSize * 0.8;
+  const descent = Number.isFinite(m.fontBoundingBoxDescent)
+    ? m.fontBoundingBoxDescent
+    : Number.isFinite(m.actualBoundingBoxDescent)
+      ? m.actualBoundingBoxDescent
+      : fontSize * 0.2;
+  return { ascent, descent };
+}
+
+// 行の各 grapheme にかかる部分書式 ({scale, color} | null) を返す。
+// spans は行内 code point index (sliceTextSpansByLines の結果)。grapheme の先頭
+// code point の書式を、その grapheme 全体の書式とする。
+function _graphemeSpanAttrs(graphemes, spans) {
+  const out = new Array(graphemes.length).fill(null);
+  if (!spans || spans.length === 0) return out;
+  let cp = 0;
+  let si = 0;
+  for (let i = 0; i < graphemes.length; i += 1) {
+    while (si < spans.length && spans[si].end <= cp) si += 1;
+    if (si >= spans.length) break;
+    if (spans[si].start <= cp) out[i] = spans[si];
+    cp += codePointLength(graphemes[i]);
+  }
+  return out;
+}
+
+// 部分書式つきの 1 行を組む。
+//
+// 同じサイズが続く区間 (セグメント) ごとに layoutTextRun で組み、左から連結する。
+// 色はレイアウトに影響しないのでセグメントを分けない (= 色だけの指定なら 1 行 1 セグメントで、
+// 字送りは部分書式なしの run layout と同じになる)。
+//   ・セグメント内の字送り (オプティカル詰め・文字間・個別字間) は、そのセグメントの
+//     サイズを em として従来どおり計算する。
+//   ・セグメントの境界ではオプティカル詰めをしない (サイズの違う字形同士は
+//     プロファイル比較の前提が崩れる)。文字間と個別字間は左側の文字のサイズ基準で足す。
+//   ・行の ascent / descent は行内の最大サイズで決まる (全サイズを同じベースラインに載せる)。
+//
+// 返り値: { glyphs: [{ text, x, drawable, fontSpec, color }], width, ascent, descent }
+function _layoutRichLine(ctx, line, spans, o) {
+  const {
+    fontSize, fontSpec, fontWeightCss, fontFamily, letterSpacingEm,
+    enableOpticalKerning, opticalKerningHighQuality, outlineWidth,
+    medianGap, charKerning,
+  } = o;
+  // 空行は従来経路と同じく " " 1 文字ぶんとして扱う (行高・グリフ番号の進み方を揃える)。
+  const graphemes = splitGraphemes(line || " ");
+  const attrs = _graphemeSpanAttrs(graphemes, line ? spans : null);
+  const segments = [];
+  for (let i = 0; i < graphemes.length; i += 1) {
+    const scale = (attrs[i] && attrs[i].scale != null) ? Number(attrs[i].scale) : 1;
+    const last = segments[segments.length - 1];
+    if (last && last.scale === scale) last.end = i + 1;
+    else segments.push({ scale, start: i, end: i + 1 });
+  }
+  const glyphs = [];
+  let cursor = 0;
+  let ascent = 0;
+  let descent = 0;
+  let prevSize = fontSize;
+  for (let k = 0; k < segments.length; k += 1) {
+    const seg = segments[k];
+    // 0.01px 刻みに丸める (fontSpec がレイアウトキャッシュのキーになる)。
+    const segSize = seg.scale === 1 ? fontSize : Math.max(1, Math.round(fontSize * seg.scale * 100) / 100);
+    const segFontSpec = seg.scale === 1 ? fontSpec : `${fontWeightCss} ${segSize}px ${fontFamily}`;
+    const segText = graphemes.slice(seg.start, seg.end).join("");
+    ctx.font = segFontSpec;
+    const fm = _fontBoxMetrics(ctx.measureText(segText || " "), segSize);
+    if (fm.ascent > ascent) ascent = fm.ascent;
+    if (fm.descent > descent) descent = fm.descent;
+    let segKerning = null;
+    if (charKerning) {
+      for (let g = seg.start; g < seg.end - 1; g += 1) {
+        const dk = Number(charKerning[g]);
+        if (dk) {
+          if (!segKerning) segKerning = {};
+          segKerning[g - seg.start] = dk;
+        }
+      }
+    }
+    const run = layoutTextRun(ctx, segText, {
+      fontSpec: segFontSpec,
+      fontSize: segSize,
+      letterSpacing: letterSpacingEm * segSize,
+      opticalKerning: enableOpticalKerning,
+      opticalKerningHighQuality,
+      outlineWidth,
+      // 本文全体の中央値は基準サイズの px なので、セグメントのサイズへ比例換算する。
+      medianGapOverride: (medianGap != null && Number.isFinite(medianGap))
+        ? medianGap * (segSize / fontSize) : null,
+      charKerning: segKerning,
+    });
+    if (k > 0 && run.glyphs.length > 0 && glyphs.length > 0) {
+      const left = glyphs[glyphs.length - 1];
+      const right = run.glyphs[0];
+      // layoutTextRun と同じ規則: 空白の左右には文字間を足さない。
+      if (left.drawable !== false && right.drawable !== false) cursor += letterSpacingEm * prevSize;
+      const dk = charKerning ? Number(charKerning[seg.start - 1]) : 0;
+      if (dk) cursor += (dk / 1000) * prevSize;
+    }
+    for (let j = 0; j < run.glyphs.length; j += 1) {
+      const g = run.glyphs[j];
+      const a = attrs[seg.start + j];
+      glyphs.push({
+        text: g.text,
+        x: cursor + g.x,
+        drawable: g.drawable,
+        fontSpec: segFontSpec,
+        color: (a && a.color) ? a.color : null,
+      });
+    }
+    cursor += run.width;
+    prevSize = segSize;
+  }
+  return { glyphs, width: cursor, ascent, descent };
+}
+
 export function drawCaptionClip(ctx, telop, timelineSec) {
   if (!telop || typeof telop !== "object") return false;
   const canvasW = 1920;
   const canvasH = 1080;
-  const start = telopStartSec(telop);
-  const dur = telopDurationFrame(telop) / PROJECT_FPS;
-  if (dur <= 0) return false;
-  if (timelineSec < start || timelineSec >= start + dur) return false;
+  if (!isTelopActiveAtSec(telop, timelineSec)) return false;
   const text = String(telop.text || "");
   if (!text) return false;
   const style = telop.style || {};
@@ -707,6 +918,16 @@ export function drawCaptionClip(ctx, telop, timelineSec) {
   // px 単位で受け取る前提なので、ここで一度だけ px へ変換する。
   const letterSpacing = (Number(style.letterSpacing) || 0) / 1000 * fontSize;
   const lineSpacingExtra = Number(style.lineSpacing) || 0;
+  // 行別行間 (行 i と i+1 の間に足す px)。無ければ空で、以降は従来と同じ計算になる。
+  const lineGapDeltas = style.lineGaps ? normalizeLineGaps(style.lineGaps, lines.length) : {};
+  const hasLineGapDeltas = Object.keys(lineGapDeltas).length > 0;
+  // 部分書式 (範囲ごとのサイズ倍率・色)。行ごとの行内 index に切り分けておく。
+  const textSpans = Array.isArray(style.textSpans) && style.textSpans.length > 0
+    ? normalizeTextSpans(style.textSpans, codePointLength(text)) : [];
+  const lineSpans = textSpans.length > 0 ? sliceTextSpansByLines(textSpans, lines) : null;
+  // neon_glow / rgb_shift のように塗り色そのものを差し替える効果は、部分書式の色で
+  // 上書きされると効果が壊れるので、描画中だけ telop._ignoreSpanColors を立てる。
+  const useSpanColors = !!lineSpans && !telop._ignoreSpanColors;
   // ★ 縦書きモード。"vertical" のとき行 = カラム (右→左) として組む。
   //   optical kerning は横方向の bearing / プロファイル前提のため縦書きでは無効化する。
   const isVertical = String(style.writingMode || "horizontal").toLowerCase() === "vertical";
@@ -723,14 +944,26 @@ export function drawCaptionClip(ctx, telop, timelineSec) {
     return !!td.opticalKerningHighQuality;
   })();
 
+  // R8: 個別文字間カーニング。生テキストの gap マップを行ごとに切り分ける。
+  // charKerning があるときは optical OFF でも layoutTextRun 経路で描く (= run layout)。
+  const charKerningMap = (style.charKerning && typeof style.charKerning === "object" && Object.keys(style.charKerning).length > 0)
+    ? style.charKerning : null;
+  const lineCharKerning = charKerningMap ? sliceCharKerningByLines(charKerningMap, lines) : null;
+  const hasCharKerning = !!(lineCharKerning && lineCharKerning.some((m) => m && Object.keys(m).length > 0));
+  const useRunLayout = enableOpticalKerning || hasCharKerning;
+  // 部分書式つき (横書き) は常にグリフ単位で組む。
+  const useRichLayout = !isVertical && !!lineSpans;
+
   // 可視グリフ寸法を Pillow の textbbox(anchor="lt") に揃えるため alphabetic baseline で計測する。
   ctx.save();
   ctx.font = fontSpec;
   ctx.textBaseline = "alphabetic";
-  // optical kerning ON では ctx.letterSpacing に頼らず layoutTextRun が
-  // letter_spacing を一律加算するため、ネイティブ letterSpacing は使わない。
+  // グリフ単位で組む経路 (run layout / 部分書式) は layoutTextRun が文字間を加算するので、
+  // ネイティブ letterSpacing は使わない。設定したままだとグリフの計測幅に文字間が
+  // 含まれて二重加算になり、その計測値が fontSpec 単位のキャッシュに残って
+  // 同じ書体の他のテロップの字送りまで変えてしまう (描画順で結果が変わる)。
   let supportsNativeLs = false;
-  if (!enableOpticalKerning) {
+  if (!useRunLayout && !useRichLayout) {
     try {
       if ("letterSpacing" in ctx) {
         ctx.letterSpacing = `${letterSpacing}px`;
@@ -746,20 +979,28 @@ export function drawCaptionClip(ctx, telop, timelineSec) {
       })
     : null;
 
-  // R8: 個別文字間カーニング。生テキストの gap マップを行ごとに切り分ける。
-  // charKerning があるときは optical OFF でも layoutTextRun 経路で描く (= run layout)。
-  const charKerningMap = (style.charKerning && typeof style.charKerning === "object" && Object.keys(style.charKerning).length > 0)
-    ? style.charKerning : null;
-  const lineCharKerning = charKerningMap ? sliceCharKerningByLines(charKerningMap, lines) : null;
-  const hasCharKerning = !!(lineCharKerning && lineCharKerning.some((m) => m && Object.keys(m).length > 0));
-  const useRunLayout = enableOpticalKerning || hasCharKerning;
-
   let baseW = 0;
   const baseLineWidths = [];
   const baseLineAscents = [];
   const baseLineDescents = [];
   const baseLineHeights = [];
-  for (let lineIdx = 0; !isVertical && lineIdx < lines.length; lineIdx += 1) {
+  const richLines = useRichLayout ? [] : null;
+  for (let lineIdx = 0; useRichLayout && lineIdx < lines.length; lineIdx += 1) {
+    const rich = _layoutRichLine(ctx, lines[lineIdx], lineSpans[lineIdx], {
+      fontSize, fontSpec, fontWeightCss, fontFamily,
+      letterSpacingEm: (Number(style.letterSpacing) || 0) / 1000,
+      enableOpticalKerning, opticalKerningHighQuality, outlineWidth,
+      medianGap: opticalMedianGap,
+      charKerning: lineCharKerning ? lineCharKerning[lineIdx] : null,
+    });
+    richLines.push(rich);
+    baseLineWidths.push(rich.width);
+    baseLineAscents.push(rich.ascent);
+    baseLineDescents.push(rich.descent);
+    baseLineHeights.push(rich.ascent + rich.descent);
+    baseW = Math.max(baseW, rich.width);
+  }
+  for (let lineIdx = 0; !isVertical && !useRichLayout && lineIdx < lines.length; lineIdx += 1) {
     const line = lines[lineIdx];
     let lineW;
     if (useRunLayout) {
@@ -783,22 +1024,8 @@ export function drawCaptionClip(ctx, telop, timelineSec) {
       if (chars.length > 1) w += letterSpacing * (chars.length - 1);
       lineW = w;
     }
-    const m = ctx.measureText(line || " ");
-    // 行内容に依存しない font 固有のメトリクスを優先する。
-    // actualBoundingBoxAscent は「その行に含まれる文字のうち最も高いグリフの上端」を返す
-    // ため、Latin だけの行と漢字を含む行で ascent が変わってしまい、行ごとに baseline 位置が
-    // ぶれる。Pillow 側 (font.getmetrics) は font 固有値を使うので、Canvas 側も
-    // fontBoundingBoxAscent/Descent に揃える (Safari 11.1+ / Chrome 87+ / Firefox 116+)。
-    const ascent = Number.isFinite(m.fontBoundingBoxAscent)
-      ? m.fontBoundingBoxAscent
-      : Number.isFinite(m.actualBoundingBoxAscent)
-        ? m.actualBoundingBoxAscent
-        : fontSize * 0.8;
-    const descent = Number.isFinite(m.fontBoundingBoxDescent)
-      ? m.fontBoundingBoxDescent
-      : Number.isFinite(m.actualBoundingBoxDescent)
-        ? m.actualBoundingBoxDescent
-        : fontSize * 0.2;
+    // 行内容に依存しない font 固有のメトリクスを使う (_fontBoxMetrics の注記参照)。
+    const { ascent, descent } = _fontBoxMetrics(ctx.measureText(line || " "), fontSize);
     const lineH = ascent + descent;
     baseLineWidths.push(lineW);
     baseLineAscents.push(ascent);
@@ -835,10 +1062,18 @@ export function drawCaptionClip(ctx, telop, timelineSec) {
       }),
     );
     ctx.restore();
+    // 部分書式の色 (縦書きはサイズ倍率に未対応。色だけ反映する)。
+    // layoutTextColumn は grapheme 1 個 = glyph 1 個で組むので index がそのまま対応する。
+    const glyphColors = lineSpans
+      ? lines.map((line, idx) => _graphemeSpanAttrs(splitGraphemes(line || ""), lineSpans[idx])
+        .map((a) => ((a && a.color) ? a.color : null)))
+      : null;
     verticalData = {
       columns,
+      glyphColors,
       colWidth: fontSize,
       colGap: 0, // 後段で lineGap 確定後に代入
+      colGaps: null,
       baseH: Math.max(1, ...columns.map((c) => c.height)),
       emAscentRatio,
       upem: store?.upem || 1000,
@@ -854,19 +1089,34 @@ export function drawCaptionClip(ctx, telop, timelineSec) {
   const lineGap = Math.max(-maxBaseLineHeight, baseGap + lineSpacingExtra);
 
   const nLines = Math.max(1, lines.length);
+  // 行別行間があるときだけ行ごとの配列を作る。[i] = 行 i と i+1 の間 (px)。
+  // 下限 (-maxBaseLineHeight) は全体の行間と同じ規則を行ごとに掛ける。
+  // 無いときは null のままにして、従来の「lineGap × (行数 - 1)」の式をそのまま通す
+  // (= 既存テロップの座標が浮動小数の足し順で 1px も動かないように)。
+  const lineGapList = hasLineGapDeltas
+    ? lines.map((_line, i) => Math.max(
+      -maxBaseLineHeight, baseGap + lineSpacingExtra + (lineGapDeltas[i] || 0),
+    ))
+    : null;
+  let lineGapTotal = lineGap * (nLines - 1);
+  if (lineGapList) {
+    lineGapTotal = 0;
+    for (let i = 0; i < nLines - 1; i += 1) lineGapTotal += lineGapList[i];
+  }
   let visibleW;
   let visibleH;
   if (isVertical) {
     // カラム間隔は横書きの行間 (lineGap) と同じ規則を使う
     verticalData.colGap = lineGap;
+    verticalData.colGaps = lineGapList;
     visibleW = verticalData.colWidth * nLines
-      + lineGap * (nLines - 1)
+      + lineGapTotal
       + outlineWidth * 2 * nLines;
     visibleH = verticalData.baseH + outlineWidth * 2;
   } else {
     visibleW = baseW + outlineWidth * 2;
     visibleH = baseLineHeights.reduce((a, b) => a + b, 0)
-      + lineGap * (nLines - 1)
+      + lineGapTotal
       + outlineWidth * 2 * nLines;
   }
 
@@ -974,6 +1224,10 @@ export function drawCaptionClip(ctx, telop, timelineSec) {
     // R8: 個別文字間。useRunLayout のとき layoutTextRun 経路で行ごとに適用。
     useRunLayout,
     charKerningByLine: lineCharKerning,
+    // 行別行間 (無ければ null = 全行 lineGap)。
+    lineGaps: lineGapList,
+    // 部分書式つきの行レイアウト (無ければ null = 従来経路)。色は本体 fill でだけ使う。
+    richLines,
     // 縦書き: drawTextLines 冒頭で drawTextColumns へディスパッチされる。
     vertical: verticalData,
   };
@@ -1115,6 +1369,7 @@ export function drawCaptionClip(ctx, telop, timelineSec) {
     fillStyle: color,
     strokeStyle: outlineColor,
     useStroke: false,
+    useSpanColors,
   });
   if (rotationActive) ctx.restore();
   return true;

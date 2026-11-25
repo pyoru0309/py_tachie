@@ -48,6 +48,16 @@ export function telopDurationSec(telop) {
   return telopDurationFrame(telop) / PROJECT_FPS;
 }
 
+// 指定秒にテロップが表示中か。必ず整数フレームで比較する。
+// 秒同士の小数比較 (sec < start + dur) は丸め誤差で境界フレームの判定が揺れ、
+// 接しているだけのテロップが書き出しで 1 フレーム重なる / どちらも消える。
+export function isTelopActiveAtSec(telop, sec) {
+  if (!telop || !(Number(telop.durationFrame) > 0)) return false;
+  const frame = Math.floor(Number(sec) * PROJECT_FPS + 1e-6);
+  const start = telopStartFrame(telop);
+  return frame >= start && frame < start + telopDurationFrame(telop);
+}
+
 export function soundEffectStartFrame(se) {
   return Math.max(0, Math.round(Number(se?.startFrame) || 0));
 }

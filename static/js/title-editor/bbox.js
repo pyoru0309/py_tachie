@@ -31,6 +31,7 @@
 import { state } from "../state.js";
 import { drawCaptionClip, resolveTextPlate } from "../renderer/text-core.js";
 import { verticalGlyphsEpoch } from "../renderer/text-vertical.js";
+import { maxTextSpanScale } from "../renderer/text-spans.js";
 import { fontFamilyCssStack, resolveFontWeightCss } from "../font.js";
 
 // ---------------------------------------------------------------------------
@@ -79,6 +80,9 @@ function _baseFingerprint(clip) {
     s.fontSize, s.fontFamily, s.fontWeight,
     s.outlineWidth, s.outlineColor, s.color,
     s.align, s.letterSpacing, s.lineSpacing,
+    // 部分書式 (サイズ倍率で ink が変わる) / 行別行間
+    s.textSpans ? JSON.stringify(s.textSpans) : "",
+    s.lineGaps ? JSON.stringify(s.lineGaps) : "",
     s.boxOpacity, s.boxBackgroundColor, s.boxPaddingX, s.boxPaddingY,
     // 座布団 (= ink に含まれる背景矩形) の変更で焼き直す
     s.textPlate ? JSON.stringify(s.textPlate) : "",
@@ -194,8 +198,19 @@ function _estimateExtent(clip, mode) {
 
   // 行幅: max advance + outline*2 + (box padding*2) + halo*2 + 余裕
   // 行高: line 数 * fs * 1.6 + outline*2 + (box padding*2) + halo*2 + 余裕
-  let widthEstimate = maxAdvance + outline * 2 + (hasBox ? padX * 2 : 0) + plateX * 2 + haloMargin * 2 + 64;
-  let heightEstimate = lines.length * fs * 1.6 + outline * 2 * lines.length
+  // 部分書式で拡大した文字があると行幅・行高が増える。どの行が大きいかまでは追わず、
+  // 最大倍率を全体に掛けて安全側に見積もる (scan canvas が足りないと ink が切れる)。
+  const spanScale = maxTextSpanScale(s.textSpans);
+  // 行別行間の正の加算ぶん (負は無視 = 安全側)。
+  let lineGapExtra = 0;
+  if (s.lineGaps && typeof s.lineGaps === "object") {
+    for (const v of Object.values(s.lineGaps)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) lineGapExtra += n;
+    }
+  }
+  let widthEstimate = maxAdvance * spanScale + outline * 2 + (hasBox ? padX * 2 : 0) + plateX * 2 + haloMargin * 2 + 64;
+  let heightEstimate = lines.length * fs * spanScale * 1.6 + lineGapExtra + outline * 2 * lines.length
     + (hasBox ? padY * 2 : 0) + plateY * 2 + haloMargin * 2 + 64;
 
   // rotation が掛かると AABB が広がる。任意角度の包絡矩形:

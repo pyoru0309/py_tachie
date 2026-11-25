@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import unicodedata
 from pathlib import Path
@@ -1472,6 +1473,119 @@ def _normalize_char_kerning(raw: Any) -> dict[str, int]:
     return out
 
 
+_TEXT_SPAN_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+_TEXT_SPAN_SCALE_MIN = 0.1
+_TEXT_SPAN_SCALE_MAX = 10.0
+_LINE_GAP_DELTA_LIMIT = 500
+
+
+def _normalize_text_spans(raw: Any, text_length: int) -> list[dict[str, Any]]:
+    """テロップの部分書式 (範囲ごとの文字サイズ倍率・色)。
+
+    要素 = {start, end, scale?, color?}。start/end は本文の code point index
+    (改行も 1 文字、end は排他的)。scale は style.fontSize への倍率 (1 は持たない)、
+    color は "#rrggbb"。重なり無し・start 昇順・同じ書式の隣接は結合、を正規形とする。
+
+    クライアント側の正本は static/js/renderer/text-spans.js の normalizeTextSpans。
+    規則 (範囲外の切り落とし / 重なりは後勝ち / 丸め) はそちらと揃えること。
+    """
+    if not isinstance(raw, list):
+        return []
+    limit = max(0, int(text_length))
+    items: list[tuple[int, int, float | int | None, str | None]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        try:
+            start = math.floor(float(item.get("start")))
+            end = math.floor(float(item.get("end")))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        start = max(0, start)
+        end = min(limit, end)
+        if end <= start:
+            continue
+        scale: float | int | None = None
+        scale_raw = item.get("scale")
+        if scale_raw not in (None, "") and not isinstance(scale_raw, bool):
+            try:
+                value = float(scale_raw)
+            except (TypeError, ValueError):
+                value = float("nan")
+            if math.isfinite(value) and value > 0:
+                value = max(_TEXT_SPAN_SCALE_MIN, min(_TEXT_SPAN_SCALE_MAX, value))
+                value = math.floor(value * 1000 + 0.5) / 1000
+                if value != 1:
+                    # 2.0 → 2 (クライアントが書く JSON と表記を揃える)
+                    scale = int(value) if value == int(value) else value
+        color: str | None = None
+        color_raw = item.get("color")
+        if isinstance(color_raw, str) and _TEXT_SPAN_COLOR_RE.match(color_raw.strip()):
+            color = color_raw.strip().lower()
+            if len(color) == 4:
+                color = "#" + "".join(ch * 2 for ch in color[1:])
+        if scale is None and color is None:
+            continue
+        items.append((start, end, scale, color))
+    if not items:
+        return []
+    points = sorted({p for it in items for p in (it[0], it[1])})
+    out: list[dict[str, Any]] = []
+    for a, b in zip(points, points[1:]):
+        hit = None
+        for it in items:
+            if it[0] <= a and it[1] >= b:
+                hit = it  # 後ろに書かれた指定が勝つ
+        if hit is None:
+            continue
+        prev = out[-1] if out else None
+        if (
+            prev is not None
+            and prev["end"] == a
+            and prev.get("scale") == hit[2]
+            and prev.get("color") == hit[3]
+        ):
+            prev["end"] = b
+            continue
+        span: dict[str, Any] = {"start": a, "end": b}
+        if hit[2] is not None:
+            span["scale"] = hit[2]
+        if hit[3] is not None:
+            span["color"] = hit[3]
+        out.append(span)
+    return out
+
+
+def _normalize_line_gaps(raw: Any, line_count: int) -> dict[str, int]:
+    """テロップの行別行間。キー = 行 index (行 i と i+1 の間を "i")、値 = 加算 px。
+
+    全体の行間 (style.lineSpacing) とは独立に足される。0 と、存在しない行間
+    (最終行より後ろ) は持たない。
+    """
+    out: dict[str, int] = {}
+    if not isinstance(raw, dict):
+        return out
+    max_idx = max(0, int(line_count)) - 2
+    for key, value in raw.items():
+        try:
+            idx = int(key)
+        except (TypeError, ValueError):
+            continue
+        if idx < 0 or idx > max_idx or isinstance(value, bool):
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(number):
+            continue
+        delta = math.floor(number + 0.5)
+        if delta == 0:
+            continue
+        out[str(idx)] = max(-_LINE_GAP_DELTA_LIMIT, min(_LINE_GAP_DELTA_LIMIT, delta))
+    return out
+
+
 _TRANSITION_TYPES = ("none", "crossfade", "wipe", "whiteout", "blackout", "crosszoom")
 
 
@@ -2038,6 +2152,8 @@ def _normalize_telop(telop: dict[str, Any], index: int) -> dict[str, Any]:
             "color",
             "outlineColor",
             "outlineWidth",
+            # テロップ全体の不透明度 (0〜1)。未指定は 1。下で範囲を強制する。
+            "opacity",
             "boxBackgroundColor",
             "boxOpacity",
             "boxPaddingX",
@@ -2065,6 +2181,11 @@ def _normalize_telop(telop: dict[str, Any], index: int) -> dict[str, Any]:
         ):
             if key in style_raw:
                 style[key] = style_raw[key]
+        if "opacity" in style:
+            try:
+                style["opacity"] = max(0.0, min(1.0, float(style["opacity"])))
+            except (TypeError, ValueError):
+                del style["opacity"]
         glow_raw = style_raw.get("glow")
         if isinstance(glow_raw, dict):
             style["glow"] = _normalize_glow_style(glow_raw)
@@ -2077,6 +2198,16 @@ def _normalize_telop(telop: dict[str, Any], index: int) -> dict[str, Any]:
         plate_raw = style_raw.get("textPlate")
         if isinstance(plate_raw, dict):
             style["textPlate"] = _normalize_text_plate_style(plate_raw)
+        # 部分書式 (範囲ごとのサイズ倍率・色) と行別行間。どちらも本文に対する
+        # index で持つので、本文の長さ・行数からはみ出たぶんはここで落とす。
+        # 空なら出力しない (= 使っていないテロップの JSON は 1 バイトも増えない)。
+        telop_text = str(telop.get("text") or "")
+        spans = _normalize_text_spans(style_raw.get("textSpans"), len(telop_text))
+        if spans:
+            style["textSpans"] = spans
+        line_gaps = _normalize_line_gaps(style_raw.get("lineGaps"), telop_text.count("\n") + 1)
+        if line_gaps:
+            style["lineGaps"] = line_gaps
     # R8: 個別文字間カーニングは schema 強制 (空なら出力しない)。
     if "charKerning" in style:
         ck = _normalize_char_kerning(style.get("charKerning"))

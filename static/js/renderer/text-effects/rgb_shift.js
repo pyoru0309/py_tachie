@@ -109,6 +109,8 @@ registerEffectPreset({
         ctx.save();
         ctx.translate(baseX + jx, baseY + jy);
         try {
+          // 部分書式の色 (style.textSpans) で塗るとチャネル色が上書きされてしまうので止める。
+          clip._ignoreSpanColors = true;
           origStyle.color = channels[i].color;
           origStyle.outlineColor = channels[i].color;
           // チャネル描画では glow / shadow を一時的に切る (色濁り防止)
@@ -116,6 +118,7 @@ registerEffectPreset({
           if (origShadow) origStyle.dropShadow = { ...origShadow, enabled: false };
           baseDraw(ctx);
         } finally {
+          delete clip._ignoreSpanColors;
           origStyle.color = origColor;
           origStyle.outlineColor = origOutlineColor;
           origStyle.glow = origGlow;

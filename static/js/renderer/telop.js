@@ -18,7 +18,7 @@
 //   静的 clip のみのシーンは fingerprint 変化時だけ redraw (= 旧経路温存)。
 // =============================================================================
 import * as THREE from "three";
-import { PROJECT_FPS } from "../timecode.js";
+import { isTelopActiveAtSec } from "../scenario.js";
 import {
   drawTextClip,
   analyzeRuntimeFlags,
@@ -38,12 +38,7 @@ function selectActiveTelops(telops, sceneSec) {
   const out = [];
   for (const telop of telops) {
     if (!telop || typeof telop !== "object") continue;
-    const startFrame = Number(telop.startFrame) || 0;
-    const durationFrame = Number(telop.durationFrame) || 0;
-    if (durationFrame <= 0) continue;
-    const start = startFrame / PROJECT_FPS;
-    const dur = durationFrame / PROJECT_FPS;
-    if (sceneSec >= start && sceneSec < start + dur) out.push(telop);
+    if (isTelopActiveAtSec(telop, sceneSec)) out.push(telop);
   }
   return out;
 }

@@ -30,6 +30,18 @@ import { renderTelopTrack, findTelopById } from "./timeline.js";
 import { drawTextClipsOnCanvas } from "./renderer/text-clip-draw.js";
 import { TEXT_PLATE_DEFAULT } from "./renderer/text-core.js";
 import { shiftCharKerningForEdit } from "./renderer/text-layout.js";
+import {
+  applyTextSpanAttrs,
+  clearTextSpanRange,
+  shiftTextSpansForEdit,
+  summarizeTextSpanRange,
+  normalizeTextSpans,
+  normalizeLineGaps,
+  shiftLineGapsForEdit,
+  diffTextEdit,
+  LINE_GAP_DELTA_MIN,
+  LINE_GAP_DELTA_MAX,
+} from "./renderer/text-spans.js";
 import { appendTextMotionSections } from "./text-motion.js";
 
 // per-telop オプティカルカーニング: style の enableOpticalKerning(null=継承) +
@@ -196,6 +208,13 @@ export function buildColorSwatch(initialValue, fallback, onChange) {
     applyChip(v);
     onChange(v);
   });
+  // 外から表示色だけ差し替える (onChange は呼ばない)。選択範囲に合わせて
+  // 現在値を出し直す部分書式の色入力で使う。
+  wrap.setColor = (next) => {
+    current = normalizeColorValue(next, fallback);
+    value.value = current;
+    applyChip(current);
+  };
   wrap.append(input, value);
   return wrap;
 }
@@ -667,6 +686,7 @@ export function renderTelopEditor() {
       color: style.color,
       outlineWidth: style.outlineWidth,
       outlineColor: style.outlineColor,
+      opacity: style.opacity ?? 1,
       letterSpacing: style.letterSpacing ?? 0,
       lineSpacing: style.lineSpacing ?? 0,
       writingMode: String(style.writingMode || "horizontal"),
@@ -720,6 +740,7 @@ export function renderTelopEditor() {
       { key: "color", label: "文字色", valueText: fullDiff.color },
       { key: "outlineWidth", label: "アウトライン", valueText: `${fullDiff.outlineWidth}px` },
       { key: "outlineColor", label: "アウトライン色", valueText: fullDiff.outlineColor },
+      { key: "opacity", label: "不透明度", valueText: `${Math.round(Number(fullDiff.opacity) * 100)}%` },
       { key: "letterSpacing", label: "文字間", valueText: `${fullDiff.letterSpacing} (1/1000em)` },
       { key: "lineSpacing", label: "行間", valueText: `${fullDiff.lineSpacing}px` },
       { key: "writingMode", label: "書字方向", valueText: fullDiff.writingMode === "vertical" ? "縦書き" : "横書き" },
@@ -834,22 +855,28 @@ export function renderTelopEditor() {
   let prevTelopText = telop.text || "";
   textArea.addEventListener("input", () => {
     const newText = textArea.value;
-    // 挿入/削除位置を共通接頭/接尾から推定して charKerning キーをシフトする。
-    const oldArr = Array.from(prevTelopText);
-    const newArr = Array.from(newText);
-    let p = 0;
-    while (p < oldArr.length && p < newArr.length && oldArr[p] === newArr[p]) p += 1;
-    let s = 0;
-    while (s < oldArr.length - p && s < newArr.length - p
-      && oldArr[oldArr.length - 1 - s] === newArr[newArr.length - 1 - s]) s += 1;
-    const removed = oldArr.length - p - s;
-    const inserted = newArr.length - p - s;
+    // 挿入/削除位置を共通接頭/接尾から推定して、本文の index で持っている設定
+    // (個別字間・部分書式・行別行間) を編集に追従させる。
+    const d = diffTextEdit(prevTelopText, newText);
     editTelop((t) => {
       t.text = newText;
-      if (t.style && t.style.charKerning && (removed || inserted)) {
-        const shifted = shiftCharKerningForEdit(t.style.charKerning, p, removed, inserted);
+      if (!t.style || !(d.removed || d.inserted)) return;
+      if (t.style.charKerning) {
+        const shifted = shiftCharKerningForEdit(t.style.charKerning, d.start, d.removed, d.inserted);
         if (Object.keys(shifted).length > 0) t.style.charKerning = shifted;
         else delete t.style.charKerning;
+      }
+      if (t.style.textSpans) {
+        const shifted = shiftTextSpansForEdit(t.style.textSpans, d.start, d.removed, d.inserted);
+        if (shifted.length > 0) t.style.textSpans = shifted;
+        else delete t.style.textSpans;
+      }
+      if (t.style.lineGaps) {
+        const shifted = shiftLineGapsForEdit(
+          t.style.lineGaps, d.newlinesBefore, d.removedNewlines, d.insertedNewlines,
+        );
+        if (Object.keys(shifted).length > 0) t.style.lineGaps = shifted;
+        else delete t.style.lineGaps;
       }
     });
     prevTelopText = newText;
@@ -1064,6 +1091,29 @@ export function renderTelopEditor() {
     deps.renderPreview();
   }));
   rowColor.append(outlineColorLabel);
+
+  const opacityInput = document.createElement("input");
+  opacityInput.type = "number";
+  opacityInput.min = "0";
+  opacityInput.max = "1";
+  opacityInput.step = "0.05";
+  opacityInput.value = Number(telop.style?.opacity ?? 1);
+  const opacityLabel = document.createElement("label");
+  opacityLabel.title = "座布団・影・光彩・アウトラインを含めたテロップ全体の不透明度 (0 = 透明 / 1 = 不透明)";
+  opacityLabel.append("不透明度", opacityInput);
+  opacityInput.addEventListener("change", () => {
+    // 空欄は「未指定 = 不透明」に戻す (0 にすると見えなくなるため)。
+    const raw = opacityInput.value === "" ? 1 : Number(opacityInput.value);
+    const v = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 1;
+    opacityInput.value = v;
+    editTelopStyle((style) => {
+      if (v >= 1) delete style.opacity;
+      else style.opacity = v;
+    });
+    deps.scheduleScenarioSave();
+    deps.renderPreview();
+  });
+  rowColor.append(opacityLabel);
   body.append(rowColor);
 
   // 文字揃え / 文字間 / 行間 (3 列)
@@ -1225,6 +1275,212 @@ export function renderTelopEditor() {
   indivWrap.append(indivTitle, indivMinus, indivMinus10, indivPlus10, indivPlus, indivReset, indivReadout);
   // セリフと同じく本文テキスト枠の直下に配置する (文字間の隣だとレイアウトが崩れるため)。
   textArea.insertAdjacentElement("afterend", indivWrap);
+
+  // ── 部分書式: 本文で範囲選択した文字だけ、サイズ (倍率) と色を変える ──────────
+  // データは style.textSpans (renderer/text-spans.js)。一括反映の対象外。
+  // textarea の選択範囲はフォーカスが外れても selectionStart/End に残るので、
+  // 下の入力欄やカラーパレットを操作している間もそのまま使える。
+  const selectionRange = () => {
+    const v = textArea.value;
+    const a = textArea.selectionStart ?? 0;
+    const b = textArea.selectionEnd ?? a;
+    return {
+      start: Array.from(v.slice(0, Math.min(a, b))).length,
+      end: Array.from(v.slice(0, Math.max(a, b))).length,
+    };
+  };
+  const spanWrap = document.createElement("div");
+  spanWrap.className = "indiv-kerning-row text-span-row";
+  const spanTitle = document.createElement("span");
+  spanTitle.className = "indiv-kerning-title";
+  spanTitle.textContent = "部分書式";
+  const spanSizeTitle = document.createElement("span");
+  spanSizeTitle.className = "indiv-kerning-title";
+  spanSizeTitle.textContent = "サイズ(%)";
+  const spanSizeInput = document.createElement("input");
+  spanSizeInput.type = "number";
+  spanSizeInput.min = "10";
+  spanSizeInput.max = "1000";
+  spanSizeInput.step = "5";
+  spanSizeInput.placeholder = "100";
+  spanSizeInput.title = "選択した文字のサイズ (テロップの文字サイズに対する %)。100 または空欄で元のサイズに戻ります";
+  spanSizeInput.setAttribute("aria-label", "選択範囲の文字サイズ (%)");
+  const spanColorTitle = document.createElement("span");
+  spanColorTitle.className = "indiv-kerning-title";
+  spanColorTitle.textContent = "色";
+  const baseTelopColor = () => currentTelop()?.style?.color || "#ffffff";
+  const spanClearSel = document.createElement("button");
+  spanClearSel.type = "button";
+  spanClearSel.className = "compact-action-button";
+  spanClearSel.textContent = "選択範囲を解除";
+  spanClearSel.title = "選択した文字のサイズ・色の指定を外し、テロップ全体の設定に戻します";
+  const spanClearAll = document.createElement("button");
+  spanClearAll.type = "button";
+  spanClearAll.className = "compact-action-button";
+  spanClearAll.textContent = "すべて解除";
+  spanClearAll.title = "このテロップの部分書式をすべて外します";
+  const spanReadout = document.createElement("span");
+  spanReadout.className = "indiv-kerning-readout";
+
+  const commitSpanEdit = () => {
+    deps.scheduleScenarioSave();
+    deps.renderPreview();
+    renderTelopTrack();
+    refreshSpanReadout();
+  };
+  const applySpanAttrs = (attrs) => {
+    const { start, end } = selectionRange();
+    if (end <= start) {
+      showToast("本文で、書式を変えたい文字を範囲選択してください");
+      return false;
+    }
+    editTelopStyle((style) => {
+      const next = applyTextSpanAttrs(style.textSpans, start, end, attrs);
+      if (next.length > 0) style.textSpans = next;
+      else delete style.textSpans;
+    });
+    commitSpanEdit();
+    return true;
+  };
+  const spanColorSwatch = buildColorSwatch(baseTelopColor(), "#ffffff", (v) => {
+    // 範囲未選択のまま色を触った場合は、表示を元 (テロップ全体の色) に戻す。
+    if (!applySpanAttrs({ color: v })) refreshSpanReadout();
+  });
+  function refreshSpanReadout() {
+    const live = currentTelop();
+    const style = live?.style || {};
+    const spans = normalizeTextSpans(style.textSpans);
+    const { start, end } = selectionRange();
+    const baseSize = Math.max(12, Number(style.fontSize) || 48);
+    const vertical = String(style.writingMode || "horizontal") === "vertical";
+    spanClearAll.disabled = spans.length === 0;
+    if (end <= start) {
+      // 入力中 (フォーカス中) の欄は書き換えない。
+      if (document.activeElement !== spanSizeInput) spanSizeInput.value = "";
+      spanColorSwatch.setColor(baseTelopColor());
+      spanReadout.textContent = spans.length > 0
+        ? `本文で文字を範囲選択してください（部分書式: ${spans.length} 箇所）`
+        : "本文で文字を範囲選択すると、その部分だけサイズ・色を変えられます";
+      return;
+    }
+    const info = summarizeTextSpanRange(spans, start, end);
+    if (document.activeElement !== spanSizeInput) {
+      spanSizeInput.value = typeof info.scale === "number" ? String(Math.round(info.scale * 1000) / 10) : "";
+    }
+    spanColorSwatch.setColor(typeof info.color === "string" && info.color !== "mixed" ? info.color : baseTelopColor());
+    const picked = Array.from(textArea.value).slice(start, end).join("").replace(/\n/g, "⏎");
+    const excerpt = Array.from(picked).length > 12 ? `${Array.from(picked).slice(0, 12).join("")}…` : picked;
+    const sizeText = info.scale === "mixed"
+      ? "混在"
+      : info.scale == null
+        ? "指定なし"
+        : `${Math.round(info.scale * 1000) / 10}% (${Math.round(baseSize * info.scale * 10) / 10}px)`;
+    const colorText = info.color === "mixed" ? "混在" : (info.color == null ? "指定なし" : info.color);
+    const where = end - start === 1 ? `${start + 1} 文字目` : `${start + 1}〜${end} 文字目`;
+    spanReadout.textContent = `${where}「${excerpt}」: サイズ ${sizeText} / 色 ${colorText}`
+      + (vertical && info.scale != null ? "（縦書きではサイズは反映されません）" : "");
+  }
+  spanSizeInput.addEventListener("change", () => {
+    const raw = spanSizeInput.value.trim();
+    const pct = Number(raw);
+    // 空欄・100 は「サイズ指定を外す」。
+    const scale = (raw === "" || !Number.isFinite(pct) || pct <= 0) ? null : pct / 100;
+    applySpanAttrs({ scale });
+  });
+  spanClearSel.addEventListener("click", () => {
+    const { start, end } = selectionRange();
+    if (end <= start) {
+      showToast("本文で、書式を外したい文字を範囲選択してください");
+      return;
+    }
+    editTelopStyle((style) => {
+      const next = clearTextSpanRange(style.textSpans, start, end);
+      if (next.length > 0) style.textSpans = next;
+      else delete style.textSpans;
+    });
+    commitSpanEdit();
+  });
+  spanClearAll.addEventListener("click", () => {
+    if (!currentTelop()?.style?.textSpans) return;
+    editTelopStyle((style) => { delete style.textSpans; });
+    commitSpanEdit();
+  });
+  spanWrap.append(
+    spanTitle, spanSizeTitle, spanSizeInput, spanColorTitle, spanColorSwatch,
+    spanClearSel, spanClearAll, spanReadout,
+  );
+  indivWrap.insertAdjacentElement("afterend", spanWrap);
+
+  // ── 行別行間: カーソルのある行と次の行の間だけ、行間を微調整する ──────────────
+  // データは style.lineGaps。全体の行間 (下の「行間 (px)」) に加算される。一括反映の対象外。
+  const lineGapWrap = document.createElement("div");
+  lineGapWrap.className = "indiv-kerning-row";
+  const lineGapTitle = document.createElement("span");
+  lineGapTitle.className = "indiv-kerning-title";
+  lineGapTitle.textContent = "行別行間";
+  const lineGapReadout = document.createElement("span");
+  lineGapReadout.className = "indiv-kerning-readout";
+  // カーソル位置 → 調整する行間の index (行 i と i+1 の間 = i)。1 行だけなら -1。
+  // 最終行にカーソルがあるときは、その 1 つ上の行間 (最終行の上) を対象にする。
+  const lineGapAtCursor = () => {
+    const v = textArea.value;
+    const lineCount = v.split("\n").length;
+    if (lineCount < 2) return -1;
+    const line = v.slice(0, textArea.selectionStart ?? 0).split("\n").length - 1;
+    return Math.min(line, lineCount - 2);
+  };
+  const refreshLineGapReadout = () => {
+    const gap = lineGapAtCursor();
+    if (gap < 0) {
+      lineGapReadout.textContent = "2 行以上のテロップで、行ごとに行間を微調整できます";
+      return;
+    }
+    const cur = Number(currentTelop()?.style?.lineGaps?.[gap]) || 0;
+    lineGapReadout.textContent = `${gap + 1}↔${gap + 2} 行目の間: ${cur > 0 ? "+" : ""}${cur}px（全体の行間に加算）`;
+  };
+  const applyLineGap = (delta, reset = false) => {
+    const gap = lineGapAtCursor();
+    if (gap < 0) { showToast("2 行以上のテロップで使えます"); return; }
+    editTelopStyle((style) => {
+      const gaps = { ...normalizeLineGaps(style.lineGaps) };
+      const next = reset
+        ? 0
+        : Math.max(LINE_GAP_DELTA_MIN, Math.min(LINE_GAP_DELTA_MAX, (Number(gaps[gap]) || 0) + delta));
+      if (next === 0) delete gaps[gap];
+      else gaps[gap] = next;
+      if (Object.keys(gaps).length > 0) style.lineGaps = gaps;
+      else delete style.lineGaps;
+    });
+    deps.scheduleScenarioSave();
+    deps.renderPreview();
+    renderTelopTrack();
+    refreshLineGapReadout();
+  };
+  lineGapWrap.append(lineGapTitle);
+  for (const [label, delta] of [["−10", -10], ["−1", -1], ["＋1", 1], ["＋10", 10]]) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "compact-action-button";
+    btn.textContent = label;
+    btn.addEventListener("click", () => applyLineGap(delta));
+    lineGapWrap.append(btn);
+  }
+  const lineGapReset = document.createElement("button");
+  lineGapReset.type = "button";
+  lineGapReset.className = "compact-action-button";
+  lineGapReset.textContent = "リセット";
+  lineGapReset.addEventListener("click", () => applyLineGap(0, true));
+  lineGapWrap.append(lineGapReset, lineGapReadout);
+  spanWrap.insertAdjacentElement("afterend", lineGapWrap);
+
+  const refreshPartialReadouts = () => {
+    refreshSpanReadout();
+    refreshLineGapReadout();
+  };
+  for (const type of ["keyup", "click", "select", "input", "focus"]) {
+    textArea.addEventListener(type, refreshPartialReadouts);
+  }
+  refreshPartialReadouts();
 
   const spInput = document.createElement("input");
   spInput.type = "number";

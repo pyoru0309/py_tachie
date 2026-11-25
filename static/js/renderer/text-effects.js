@@ -147,3 +147,50 @@ export function deterministicRandom(clipId, frame, salt = 0) {
   const seed = ((idHash ^ f ^ (s * 0x85ebca6b)) >>> 0);
   return _mulberry32(seed);
 }
+
+// -----------------------------------------------------------------------------
+// drawWithGroupAlpha(ctx, alpha, draw)
+//   テロップ 1 件 (座布団・影・光彩・アウトライン・本体) をひとかたまりとして
+//   alpha 合成する。ctx.globalAlpha を下げて draw すると要素ごとに半透明で
+//   重なり、本体の下のドロップシャドウやアウトラインが透けて見えてしまう。
+//   一度 scratch に不透明で描いてから 1 回だけ合成する。
+//   fade の in/out と style.opacity が同時に掛かると入れ子になるので、
+//   scratch は深さごとに別のものを使う。
+// -----------------------------------------------------------------------------
+const _groupScratchPool = [];
+let _groupDepth = 0;
+
+function _createScratchCanvas() {
+  if (typeof document !== "undefined") return document.createElement("canvas");
+  return new OffscreenCanvas(1, 1);
+}
+
+export function drawWithGroupAlpha(ctx, alpha, draw) {
+  const a = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1;
+  if (a <= 0) return;
+  if (a >= 1) { draw(ctx); return; }
+  const { width, height } = ctx.canvas;
+  let scratch = _groupScratchPool[_groupDepth];
+  if (!scratch) {
+    scratch = _createScratchCanvas();
+    _groupScratchPool[_groupDepth] = scratch;
+  }
+  if (scratch.width !== width) scratch.width = width;
+  if (scratch.height !== height) scratch.height = height;
+  const sctx = scratch.getContext("2d");
+  sctx.setTransform(1, 0, 0, 1, 0, 0);
+  sctx.globalAlpha = 1;
+  sctx.clearRect(0, 0, width, height);
+  sctx.setTransform(ctx.getTransform());
+  _groupDepth += 1;
+  try {
+    draw(sctx);
+  } finally {
+    _groupDepth -= 1;
+  }
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = (ctx.globalAlpha ?? 1) * a;
+  ctx.drawImage(scratch, 0, 0);
+  ctx.restore();
+}
