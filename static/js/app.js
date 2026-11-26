@@ -1109,6 +1109,9 @@ function bindControls() {
     fillExpressionPresets,
     normalizeBoxOpacityInput,
     syncDialogueVoiceFromSpeaker,
+    // 反映待ち (debounce 中) の編集があれば今すぐ確定する。呼ばれるのは操作時なので、
+    // この下で定義する debouncedEditorChanged を遅延参照してよい。
+    flushPendingEditorChange: () => debouncedEditorChanged.flush(),
   });
   bindDialogueVoice();
   bindPlacementPresets({ handleEditorChanged });

@@ -36,6 +36,7 @@ import {
   syncSelectedSceneToCurrent,
   isCutTransitionOverriddenByScene,
 } from "./scenario.js";
+import { splitCutAtOffset, resolveCutDurationFrame } from "./cut-ops.js";
 import { renderPreview, invalidateRendererCachesForConfigChange } from "./playback.js";
 import { schedulePlayheadSave } from "./app-state.js";
 import { markThumbnailDirty } from "./thumbnail.js";
@@ -62,6 +63,7 @@ const deps = {
   fillExpressionPresets: () => {},
   normalizeBoxOpacityInput: () => {},
   syncDialogueVoiceFromSpeaker: () => {},
+  flushPendingEditorChange: () => false,
 };
 
 export function bindScenarioActions(injected = {}) {
@@ -644,6 +646,19 @@ function applyDialogueGlowAndShadowToControls(textStyle) {
   if (elements.cutDialogueDropShadowOpacity) elements.cutDialogueDropShadowOpacity.value = Number(ds.opacity) || 0;
 }
 
+// 「表示時間」欄をカット本体の長さに合わせる。loadCut のほか、**選択中カットの
+// durationFrame を直接書き換える操作** (分割・終端トリムなど) は必ずこれを呼ぶこと。
+// 呼ばないと欄に古い長さが表示されたままになる (巻き戻り自体は cutFromCurrent の
+// resolveCutDurationFrame が防ぐが、表示と ▲▼ の起点がずれる)。
+export function syncDurationInputToCut(cut) {
+  if (!elements.duration || !cut) return;
+  const frames = cutDurationFrame(cut);
+  elements.duration.value = formatTimecode(frames);
+  elements.duration.dataset.frames = String(frames);
+  elements.duration.dataset.syncedFrames = String(frames);
+  elements.duration.classList?.remove("input-error");
+}
+
 export function cutFromCurrent() {
   updateSelectedCharacterFromControls();
   const existing = state.selectedCutId
@@ -669,7 +684,14 @@ export function cutFromCurrent() {
     //   (dev_docs/plans/multi-scene.md §3.2 / 二形式データの落とし穴)
     ...(existing && existing.sceneId ? { sceneId: existing.sceneId } : {}),
     startFrame: existing ? cutStartFrame(existing) : 0,
-    durationFrame: Math.max(1, Number(elements.duration?.dataset.frames) || PROJECT_FPS * 3),
+    // ★ 「表示時間」欄を無条件に採らない。欄をユーザーが触っていなければカット本体の
+    //   長さが正 (分割などで本体だけ書き換わった後に、欄の古い値で巻き戻さないため)。
+    durationFrame: resolveCutDurationFrame({
+      formFrames: elements.duration?.dataset.frames,
+      syncedFrames: elements.duration?.dataset.syncedFrames,
+      existingFrames: existing ? cutDurationFrame(existing) : null,
+      fallbackFrames: PROJECT_FPS * 3,
+    }),
     audio: elements.audio.value.trim(),
     // 発話ディレイ (秒): 話者音声を冒頭から遅らせる (cut 直下フィールド)。
     audioDelaySec: (() => {
@@ -1263,8 +1285,7 @@ export async function loadCut(cut, options = {}) {
         ? true
         : characters.every((ch) => (ch?.showCharacter ?? true) !== false);
   }
-  elements.duration.value = formatTimecode(cutDurationFrame(cut));
-  elements.duration.dataset.frames = String(cutDurationFrame(cut));
+  syncDurationInputToCut(cut);
   setAudioPath(cut.audio || "");
   deps.syncPresetName();
   deps.syncDialogueVoiceFromSpeaker();
@@ -1600,6 +1621,10 @@ export function updateSelectedCutFromCurrent() {
     return;
   }
   state.scenario.cuts[index] = cutFromCurrent();
+  // 欄の値はいまカット本体へ反映済み。以後、欄がここから動かない限りカット本体を正とする。
+  if (elements.duration && elements.duration.dataset.frames != null) {
+    elements.duration.dataset.syncedFrames = elements.duration.dataset.frames;
+  }
   recalcCutStartSec();
   renderCutList();
 }
@@ -1630,6 +1655,7 @@ export function trimCutEndToPlayhead() {
   // 先端で押した場合は無視する (duration 0 を作らない)。
   if (newDurationFrame <= 0) return;
   target.durationFrame = Math.max(1, newDurationFrame);
+  if (target.id === state.selectedCutId) syncDurationInputToCut(target);
   recalcCutStartSec();
   renderCutList();
   scheduleScenarioSave();
@@ -1642,8 +1668,14 @@ export function splitCutAtPlayhead() {
   // 再生位置でカットを 2 つに分割する。
   // 前半は元カットの先頭側を維持し audio/dialogue を残す。
   // 後半は視覚状態 (キャラ・背景・効果) を引き継ぎつつ audio/dialogue を空にする。
-  const cuts = state.scenario?.cuts || [];
-  if (cuts.length === 0) return;
+  // 分割後は後半を選択する (再生ヘッドは後半の先頭にあるので、見ているカットと
+  // 編集対象が一致する。テロップ / 効果音 / 動画レイヤーの分割と同じ挙動)。
+  if (!state.scenario?.cuts?.length) return;
+  // ★ 反映待ち (入力の debounce 中) の編集があれば先に確定する。分割後に後半を loadCut すると
+  //   フォームが後半の値で上書きされ、確定前の編集が消えるため。編集と分割は別々の履歴になる。
+  //   確定はカットを作り直す (配列の要素が差し替わる) ので、cuts / target はこの後で取る。
+  deps.flushPendingEditorChange();
+  const cuts = state.scenario.cuts;
   const playheadFrame = secToFrames(Math.max(0, Number(state.timeline?.currentSec) || 0));
   let targetIndex = -1;
   for (let i = 0; i < cuts.length; i += 1) {
@@ -1666,20 +1698,19 @@ export function splitCutAtPlayhead() {
     showToast("カット境界では分割できません");
     return;
   }
-  const clone = JSON.parse(JSON.stringify(target));
-  clone.id = `cut_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  clone.audio = "";
-  if (clone.state && typeof clone.state === "object") {
-    clone.state.text = "";
-  }
-  target.durationFrame = splitOffset;
-  clone.durationFrame = dur - splitOffset;
-  cuts.splice(targetIndex + 1, 0, clone);
+  const newId = `cut_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const clone = splitCutAtOffset(cuts, targetIndex, splitOffset, newId);
+  if (!clone) return;
   recalcCutStartSec();
-  renderCutList();
+  // ★ 後半を選択してフォームを読み直す。「表示時間」欄もここで後半の長さに揃う。
+  //   以前は選択が前半のまま欄に分割前の長さが残り、次の編集でカットを作り直すときに
+  //   その値が書き戻されて前半カットが分割前の長さに戻っていた。
+  //   loadCut は選択 (state.selectedCutId) とフォームを同期的に切り替え、カット一覧も描き直す。
+  clearMultiCutSelection();
+  state.cutSelectionAnchorId = clone.id;
+  loadCut(clone).catch((error) => console.error(error)); // プレビューの描き直しも含む
   scheduleScenarioSave();
   recordHistory();
-  renderPreview();
   showToast(`カットを ${formatTimecode(splitOffset)} で分割しました`);
 }
 

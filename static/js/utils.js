@@ -166,8 +166,25 @@ export function pathArrayToString(path) {
 
 export function debounce(fn, delay) {
   let timer = null;
-  return (...args) => {
-    window.clearTimeout(timer);
-    timer = window.setTimeout(() => fn(...args), delay);
+  let pendingArgs = null;
+  const run = () => {
+    const args = pendingArgs || [];
+    timer = null;
+    pendingArgs = null;
+    fn(...args);
   };
+  const debounced = (...args) => {
+    window.clearTimeout(timer);
+    pendingArgs = args;
+    timer = window.setTimeout(run, delay);
+  };
+  // 予約済みの呼び出しがあれば待たずに今すぐ実行する。無ければ何もしない。
+  // 実行したかどうかを返す。
+  debounced.flush = () => {
+    if (timer == null) return false;
+    window.clearTimeout(timer);
+    run();
+    return true;
+  };
+  return debounced;
 }
