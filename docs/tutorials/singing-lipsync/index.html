@@ -261,6 +261,8 @@
       
         
       
+        
+      
     
     
     
@@ -552,6 +554,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#english-lyrics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        英語の歌詞
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -614,6 +627,34 @@
     
   
     体の一部を動かす（伸縮・揺れピン）
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../head-rig/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    頭を動かす（頭部リグ・アドバンスド）
   
 
     
@@ -1218,6 +1259,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#english-lyrics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        英語の歌詞
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1361,11 +1413,11 @@
 <ul>
 <li>口パク入力のトラックは出力 (プレビューの音・書き出した動画) には流れません。聞かせる音は伴奏 + ミックス済みボーカルなど、別トラックで用意してください。</li>
 <li>キャラを 1 人も選ばないトラックは、従来どおり「<strong>話者</strong>の口パク」に使われます (シーン内 1 本まで)。</li>
-<li>カットに話者音声 (セリフ) があるときは、そのカットの話者はセリフ音声で口パクします。</li>
+<li>カットに話者音声 (セリフ) があるときは、そのカットの話者はセリフ音声で口パクします。セリフにも LAB があれば母音の口形になります (<a href="../voice-synthesis/#lab-lipsync">セリフを あいうえお で口パクさせる</a>)。</li>
 </ul>
 <h2 id="2-midi">2. 歌唱判定 MIDI で口パク<a class="headerlink" href="#2-midi" title="Permanent link">&para;</a></h2>
 <h3 id="midi">MIDI の用意<a class="headerlink" href="#midi" title="Permanent link">&para;</a></h3>
-<p>ボーカルのパートごとに <strong>トラックを分けた</strong> Standard MIDI File (<code>.mid</code>) を用意します。各ノートに <strong>歌詞イベント</strong> (ひらがな / カタカナ / ローマ字) が付いていると、口形 (あ・い・う・え・お・ん) まで反映されます。</p>
+<p>ボーカルのパートごとに <strong>トラックを分けた</strong> Standard MIDI File (<code>.mid</code>) を用意します。各ノートに <strong>歌詞イベント</strong> (ひらがな / カタカナ / ローマ字 / 英語) が付いていると、口形 (あ・い・う・え・お・ん) まで反映されます。</p>
 <ul>
 <li>テンポ変更は MIDI のテンポマップどおりに秒へ換算されます。</li>
 <li>歌詞の文字コードは UTF-8 / Shift_JIS のどちらでも読めます。</li>
@@ -1381,6 +1433,7 @@
 </ul>
 </li>
 <li>必要なら <strong>オフセット (ms)</strong> でタイミングを合わせます。</li>
+<li>英語の歌詞なら、キャラを割り当てたトラックの <strong>歌詞の言語</strong> が「自動（英語）」になっているか確かめます (<a href="#english-lyrics">英語の歌詞</a>)。</li>
 </ol>
 <h3 id="_3">タイミング合わせ (オフセット)<a class="headerlink" href="#_3" title="Permanent link">&para;</a></h3>
 <p>MIDI の時刻は、その BGM トラックの <strong>音源ファイルの時刻</strong> に対応させます (BGM の「トリム開始」も自動で反映されます)。</p>
@@ -1429,7 +1482,44 @@
 </tr>
 </tbody>
 </table>
-<p>ごく短い休符 (70ms 未満) は前のノートをつないで、口がパタパタしないようにしています。</p>
+<p>ごく短い休符 (既定では 70ms 未満) は前のノートをつないで、口がパタパタしないようにしています。閉じる長さとつなぐ休符の長さは <strong>プロジェクト設定 → 口パク解析 → 口を閉じる感度</strong> で変えられます (大きいほどよく閉じる。<code>0</code> で ま行・ん でも閉じず、0.25 秒未満の休符をつなぐ)。</p>
+<h3 id="english-lyrics">英語の歌詞<a class="headerlink" href="#english-lyrics" title="Permanent link">&para;</a></h3>
+<p>英単語は、つづりではなく <strong>発音</strong> から口形を決めます (内蔵の発音辞書 CMUdict、約 12 万語)。Synthesizer V から書き出した MIDI の歌詞は、そのまま使えます。</p>
+<table>
+<thead>
+<tr>
+<th>歌詞の書き方</th>
+<th>意味</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Santa</code> のあとのノートに <code>+</code></td>
+<td>単語の <strong>次の音節</strong> (San → ta)</td>
+</tr>
+<tr>
+<td><code>town</code> のあとのノートに <code>-</code></td>
+<td>今の音節を <strong>伸ばす</strong></td>
+</tr>
+<tr>
+<td><code>hap-</code> <code>py</code></td>
+<td>末尾のハイフンで、次のノートへ単語を続ける</td>
+</tr>
+<tr>
+<td><code>[t eh s t ow]</code> または <code>.t eh s t ow</code></td>
+<td>発音を直接指定する (ARPAbet の音素を空白区切りで)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>母音は あ・い・う・え・お のうち近い口になります (cat・cup・bird → あ など)。</li>
+<li><code>town</code> (あ→う)、<code>cry</code> (あ→い) のような二重母音は、主な母音を伸ばし、音節の終わりだけ次の口に変わります。</li>
+<li>m・b・p は、音節の頭でも終わりでも一瞬唇を閉じます (<code>time</code>、<code>drums</code>)。<code>n</code> では閉じません。</li>
+<li><code>+</code> が足りない単語は、残りの音節を最後のノートの中で均等に割ります。</li>
+<li>辞書に無い語 (造語・固有名詞) はつづりから推定するため、外れることがあります。気になる語は発音を直接指定してください。</li>
+<li>英語のトラックにかなの歌詞が混ざっていても、かなの部分はかなとして読みます。</li>
+</ul>
+<p><strong>歌詞の言語</strong> は、トラック全体の歌詞から自動で判定します。<code>to</code> や <code>me</code> のようにローマ字とも英語とも読める語ばかりのトラックでは外れることがあるので、そのときは「日本語（かな・ローマ字）」か「英語」を選んでください。</p>
 <h2 id="3">3. 口の絵の枚数と対応付け<a class="headerlink" href="#3" title="Permanent link">&para;</a></h2>
 <p>口パクで使う口の絵は、キャラの <strong>レイヤー編集</strong> で口レイヤーにフラグを立てて指定します。MIDI 口パク用に <strong>あ / い / う / え / お</strong> のフラグがあり、1 枚に複数立てられます。絵の枚数に合わせて、次のどのパターンでも動きます。</p>
 <table>

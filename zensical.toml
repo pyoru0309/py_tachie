@@ -15,6 +15,7 @@ nav = [
     "tutorials/voice-synthesis.md",
     "tutorials/singing-lipsync.md",
     "tutorials/character-deform.md",
+    "tutorials/head-rig.md",
     "tutorials/export-video.md"
   ]},
   {"リファレンス" = [

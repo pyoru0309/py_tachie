@@ -961,11 +961,17 @@ def _build_audio_amix_segments(
     sound_effect_inputs: list[tuple[int, dict[str, Any]]] | None = None,
     video_layer_inputs: list[tuple[int, dict[str, Any]]] | None = None,
     final_label: str = "scene_a",
+    bgm_fade_window: tuple[float, float] | None = None,
 ) -> tuple[list[str], str | None]:
     """シーン音声 amix の filter 断片と最終ラベルを返す。
 
     ``final_label`` は amix 出力のラベル名。1 つの filter_complex で複数回呼ぶ
     (複数シーン) ときは呼び出しごとに別名を渡すこと (同名だと ffmpeg が失敗する)。
+
+    ``bgm_fade_window`` は BGM のフェードを掛ける範囲 ``(この区間の開始秒, 全長秒)``。
+    プロジェクト通しの BGM をシーンごとに切って組むとき、フェードをプロジェクトの頭と
+    終わりだけに掛けるために渡す。省略時はこの区間 (シーン) の頭と終わり。
+    プレビュー側の対は static/js/bgm-fade.js。
 
     返り値の audio_label は `[name]` 形式 (-map にそのまま渡せる)。
     入力が一つも無ければ (segments, None) を返す。
@@ -1019,16 +1025,20 @@ def _build_audio_amix_segments(
         # 発話ディレイ: カット冒頭から audio_delay 秒だけ声を後ろへずらす。
         # カット尺を超えない範囲でクランプし、ずらした分だけ素材側を短くトリム
         # して (avail) カット末尾を越えないようにする。
+        # マイナスは声の頭を詰める: 素材の先頭 -audio_delay 秒を捨て、カット頭から鳴らす。
         try:
-            audio_delay = max(0.0, float(cut.get("audioDelaySec") or 0.0))
+            audio_delay = float(cut.get("audioDelaySec") or 0.0)
         except (TypeError, ValueError):
             audio_delay = 0.0
+        head_skip = max(0.0, -audio_delay)
+        audio_delay = max(0.0, audio_delay)
         audio_delay = min(audio_delay, max(0.0, duration - 1.0 / float(PROJECT_FPS)))
         avail = max(1.0 / float(PROJECT_FPS), duration - audio_delay)
         start_sec += audio_delay
         delay_ms = int(round(start_sec * 1000))
         label = f"ca_{input_idx}"
-        parts = [f"atrim=duration={avail:.3f}", "asetpts=PTS-STARTPTS"]
+        trim = f"atrim=start={head_skip:.3f}:duration={avail:.3f}" if head_skip > 0 else f"atrim=duration={avail:.3f}"
+        parts = [trim, "asetpts=PTS-STARTPTS"]
         if delay_ms > 0:
             parts.append(f"adelay={delay_ms}|{delay_ms}")
             parts.append(PTS_RESET_AFTER_DELAY)
@@ -1054,11 +1064,18 @@ def _build_audio_amix_segments(
         label = f"bgm_{input_idx}"
         # 入力側で -ss でトリム済みの想定。あとは fade / volume / 長さ整形。
         parts: list[str] = ["asetpts=PTS-STARTPTS"]
+        fade_offset, fade_total = bgm_fade_window or (0.0, scene_duration)
+        fading = fade_in > 0 or fade_out > 0
+        # afade は PTS で位置を決めるので、一時的に「全長の中の時刻」へずらして掛ける。
+        if fading and fade_offset > 0:
+            parts.append(f"asetpts=PTS+{fade_offset:.6f}/TB")
         if fade_in > 0:
             parts.append(f"afade=t=in:st=0:d={fade_in:.3f}")
         if fade_out > 0:
-            fade_out_start = max(0.0, scene_duration - fade_out)
+            fade_out_start = max(0.0, fade_total - fade_out)
             parts.append(f"afade=t=out:st={fade_out_start:.3f}:d={fade_out:.3f}")
+        if fading and fade_offset > 0:
+            parts.append("asetpts=PTS-STARTPTS")
         if abs(volume - 1.0) > 1e-3:
             parts.append(f"volume={volume:.3f}")
         parts.append(f"apad=whole_dur={scene_duration:.3f}")

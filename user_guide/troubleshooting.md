@@ -165,7 +165,7 @@ three.js / mp4box.js は既定では `static/vendor/` のローカル版を見�
 
 ## 音声合成 (VOICEVOX / VOICEPEAK)
 
-VOICEVOX や VOICEPEAK の連携で問題が起きた場合は [音声合成 (VOICEVOX / VOICEPEAK) を使う](tutorials/voice-synthesis.md#7-音声合成のトラブルシュート) を参照してください。よくある原因:
+VOICEVOX や VOICEPEAK の連携で問題が起きた場合は [音声合成 (VOICEVOX / VOICEPEAK) を使う](tutorials/voice-synthesis.md#troubleshooting) を参照してください。よくある原因:
 
 - 全体設定 → 音声読み上げの「ボイスを登録」を 1 回も押していない (= カタログ未取得)
 - VOICEVOX が起動していない (立ち絵システム側から自動起動を試みますが、20 秒以上かかる環境では再ボタンが必要)

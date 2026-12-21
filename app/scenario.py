@@ -7,11 +7,13 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+from .character_head_rig import normalize_character_head, normalize_head_rig
 from .character_deform import (
     normalize_character_aura,
     normalize_character_deform,
     normalize_character_lightning,
     normalize_character_streaks,
+    normalize_character_light_transition,
     normalize_character_sway,
 )
 from .timecode import PROJECT_FPS, sec_to_frames
@@ -75,6 +77,17 @@ def apply_import_manifest_yaml_to_character(
         manifest["color"] = str(parsed_yaml["color"])
     if parsed_yaml.get("deform"):
         manifest["deform"] = normalize_character_deform(parsed_yaml["deform"])
+    if parsed_yaml.get("headRig"):
+        incoming_rig = normalize_head_rig(parsed_yaml["headRig"])
+        existing_rig = normalize_head_rig(manifest.get("headRig"))
+        # YAML の head は PSD の combination だけを持つ。取り込み済みの画像パスは manifest 側を引き継ぐ。
+        existing_head = existing_rig.get("head") or {}
+        if incoming_rig and existing_head.get("path") and not (incoming_rig.get("head") or {}).get("path"):
+            incoming_rig["head"] = {**existing_head, **(incoming_rig.get("head") or {})}
+        if incoming_rig:
+            # 座標 (推定値) は YAML に無いことがある。manifest 側の値を土台に YAML で上書きする。
+            incoming_rig["params"] = {**(existing_rig.get("params") or {}), **(incoming_rig.get("params") or {})}
+            manifest["headRig"] = incoming_rig
 
     # manifest を更新内容で書き戻す
     manifest_path = character_dir / "character_manifest.json"
@@ -299,6 +312,8 @@ def refresh_import_manifest_for_character(character_dir: Path, manifest: dict[st
     yaml_data["color"] = str(manifest.get("color") or "")
     # キャラ変形の場所 (伸縮範囲 / 揺れピン)。PSD 再インポートで消えないように持ち回す。
     yaml_data["deform"] = normalize_character_deform(manifest.get("deform"))
+    # 頭部リグ (頭の土台の combination + パラメータ)。
+    yaml_data["headRig"] = normalize_head_rig(manifest.get("headRig"))
 
     (character_dir / IMPORT_YAML_FILENAME).write_text(
         serialize_psd_importer_yaml(yaml_data), encoding="utf-8"
@@ -1217,11 +1232,15 @@ def normalize_character_state(item: dict[str, Any], manifest: dict[str, Any], in
     normalized["bob"] = _normalize_character_bob(item.get("bob"))
     # 揺れピンの強さ (キャラ定義 deform.pins をこのカットでどれだけ揺らすか)。
     normalized["sway"] = normalize_character_sway(item.get("sway"))
+    # 頭の動き (キャラ定義 headRig があるキャラの手動の向き・見渡し・うなずきの強さ)。
+    normalized["head"] = normalize_character_head(item.get("head"))
     # オーラ (キャラの特殊効果)。無効なら None。
     normalized["aura"] = normalize_character_aura(item.get("aura"))
     # 雷・光の筋 (キャラの特殊効果 Phase B)。無効なら None。
     normalized["lightning"] = normalize_character_lightning(item.get("lightning"))
     normalized["streaks"] = normalize_character_streaks(item.get("streaks"))
+    # 光の登場・退場 (光の粒で集まる / 飛び散る)。無効なら None。
+    normalized["lightTransition"] = normalize_character_light_transition(item.get("lightTransition"))
 
     if is_orphan:
         # 孤児はバリデーション対象外。frontIds と eyeAboveBangs / flipX の型だけ整える。
@@ -1613,6 +1632,69 @@ def _normalize_transition(raw: Any) -> dict[str, Any]:
     return out
 
 
+CO_SPEAKERS_MAX = 8
+# 発話ディレイの下限 (秒)。マイナスは「声の頭を詰める」= 音声をその秒数ぶん途中から鳴らす。
+AUDIO_DELAY_MIN_SEC = -10.0
+
+
+def normalize_audio_delay(value: Any) -> float:
+    """発話ディレイ (秒、ミリ秒に丸める)。+ で声を遅らせ、- で声の頭を詰める (下限 -10 秒)。"""
+    try:
+        delay = float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if delay != delay:  # NaN
+        return 0.0
+    return round(max(AUDIO_DELAY_MIN_SEC, delay), 3)
+
+
+def normalize_co_speakers(raw: Any) -> list[dict[str, Any]]:
+    """同時に話すキャラ (cut.coSpeakers)。メインの話者 (state.speakerCharacterId) と
+    同時に声を出すキャラを、カット内のインスタンス ID と音声・発話ディレイで並べる。
+
+    セリフ枠・字幕はメインの話者のまま。ここに入ったキャラは非話者として暗くならず、
+    話者名欄に並び、声 (audio) は重ねて鳴り、口パクもそれぞれの声で動く。
+    characterId が空・重複のものは捨てる (先勝ち)。audio が空でも残す (UI で行を
+    足してから音声を選ぶため。その間は「話者扱い」だけ効く)。
+    """
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        cid = str(item.get("characterId") or "").strip()
+        if not cid or cid in seen:
+            continue
+        seen.add(cid)
+        out.append({
+            "characterId": cid,
+            "audio": _nfc(item.get("audio")),
+            "audioDelaySec": normalize_audio_delay(item.get("audioDelaySec")),
+        })
+        if len(out) >= CO_SPEAKERS_MAX:
+            break
+    return out
+
+
+def active_co_speakers(cut: dict[str, Any]) -> list[dict[str, Any]]:
+    """実際に効く同時話者: カットに居て (state.characters)、メインの話者ではないキャラだけ。
+
+    UI ではメインの話者に選んだキャラやカットから外したキャラの行も消さずに残すので、
+    声・口パクを組む側は必ずこれを通す (フロントの co-speakers-core.js activeCoSpeakers と同じ)。
+    """
+    state = cut.get("state") if isinstance(cut.get("state"), dict) else {}
+    speaker_id = str(state.get("speakerCharacterId") or "")
+    present = {
+        str(c.get("id") or "") for c in (state.get("characters") or []) if isinstance(c, dict)
+    }
+    return [
+        co for co in normalize_co_speakers(cut.get("coSpeakers"))
+        if co["characterId"] != speaker_id and co["characterId"] in present
+    ]
+
+
 def _normalize_cut(cut: dict[str, Any], index: int, manifest: dict[str, Any]) -> dict[str, Any]:
     duration_frame = _coerce_frame_field(cut.get("durationFrame"), cut.get("duration"))
     if duration_frame is None or duration_frame <= 0:
@@ -1622,19 +1704,22 @@ def _normalize_cut(cut: dict[str, Any], index: int, manifest: dict[str, Any]) ->
     # 発話ディレイ (秒): カットの話者音声 (audio) を冒頭からこの秒数だけ遅らせて
     # 鳴らす。カット入りトランジションの間に声が出始める不自然さを避けるための
     # パラメータ (preview / export 共通)。カット尺を超える値はクランプ。
-    try:
-        audio_delay_sec = max(0.0, float(cut.get("audioDelaySec") or 0.0))
-    except (TypeError, ValueError):
-        audio_delay_sec = 0.0
-    return {
+    # マイナスは声の頭を詰める (音声をその秒数ぶん途中から鳴らす)。
+    audio_delay_sec = normalize_audio_delay(cut.get("audioDelaySec"))
+    out = {
         "id": str(cut.get("id") or f"cut_{index:03d}"),
         "startFrame": start_frame,  # None なら _fill_cut_start_frame で連番補完
         "durationFrame": duration_frame,
         "audio": _nfc(cut.get("audio")),
-        "audioDelaySec": round(audio_delay_sec, 3),
+        "audioDelaySec": audio_delay_sec,
         "transition": _normalize_transition(cut.get("transition")),
         "state": normalize_cut_state(cut.get("state") or {}, manifest),
     }
+    # 同時に話すキャラ。居ないカットではキーごと出さない (既存データの JSON を変えない)。
+    co_speakers = normalize_co_speakers(cut.get("coSpeakers"))
+    if co_speakers:
+        out["coSpeakers"] = co_speakers
+    return out
 
 
 def _fill_cut_start_frame(cuts: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2417,6 +2502,7 @@ def _normalize_lip_sync_midi(raw: Any) -> dict[str, Any] | None:
     - ``tracks``: ``[{index, characterIds}]``。MIDI のトラック番号 (0 始まり、
       ファイル内の MTrk 順) ごとに口パクさせるキャラ。1 キャラに複数トラック、
       1 トラックに複数キャラ (ユニゾン) も可。キャラが空のトラックは落とす。
+      ``language`` は歌詞の言語 (``ja`` / ``en``)。キーなし = 歌詞から自動判定。
     """
     if not isinstance(raw, dict):
         return None
@@ -2443,7 +2529,10 @@ def _normalize_lip_sync_midi(raw: Any) -> dict[str, Any] | None:
         if not character_ids:
             continue
         seen.add(index)
-        tracks.append({"index": index, "characterIds": character_ids})
+        item: dict[str, Any] = {"index": index, "characterIds": character_ids}
+        if entry.get("language") in ("ja", "en"):
+            item["language"] = entry["language"]
+        tracks.append(item)
     tracks.sort(key=lambda item: item["index"])
     return {"src": src, "offsetMs": offset_ms, "tracks": tracks}
 
@@ -2596,8 +2685,48 @@ def _normalize_sound_effect(se: dict[str, Any], index: int) -> dict[str, Any] | 
     }
 
 
+# 1 シーンに重ねられるビジュアライザの上限 (static/js/visualizer-layers.js と同値)。
+MAX_VISUALIZER_LAYERS = 8
+
+
 def _normalize_scene_visualizer(raw: Any) -> dict[str, Any]:
     """シーン単位のビジュアライザ設定 (F5a)。
+
+    ``visualizer`` 自身が 1 枚目、2 枚目以降 (重ねがけ) は ``extraLayers`` に同じ形で入る。
+    1 枚だけなら ``extraLayers`` は出さない (= 既存シナリオの正規化結果を変えない)。
+    """
+    out = _normalize_visualizer_layer(raw)
+    extra_raw = raw.get("extraLayers") if isinstance(raw, dict) else None
+    if isinstance(extra_raw, list):
+        extra = [_normalize_visualizer_layer(item) for item in extra_raw if isinstance(item, dict)]
+        if extra:
+            out["extraLayers"] = extra[:MAX_VISUALIZER_LAYERS - 1]
+    return out
+
+
+def visualizer_layer_specs(visualizer: Any) -> list[dict[str, Any]]:
+    """ビジュアライザ設定を 1 枚目から順の一覧にする (後ろほど手前)。"""
+    if not isinstance(visualizer, dict):
+        return []
+    extra = visualizer.get("extraLayers")
+    specs = [visualizer, *(extra if isinstance(extra, list) else [])]
+    return [spec for spec in specs if isinstance(spec, dict)][:MAX_VISUALIZER_LAYERS]
+
+
+def visualizer_uses_bgm(visualizer: Any) -> bool:
+    """BGM を音源にしている有効な 1 枚があるか (static/js/visualizer-layers.js と対)。
+
+    音源は ``audioTrackId`` だけで決まる。空 (音源なし) なら、どのプラグインでも
+    BGM は解析されない。
+    """
+    return any(
+        spec.get("enabled") and str(spec.get("audioTrackId") or "").strip()
+        for spec in visualizer_layer_specs(visualizer)
+    )
+
+
+def _normalize_visualizer_layer(raw: Any) -> dict[str, Any]:
+    """ビジュアライザ 1 枚ぶんの設定。
 
     プラグインキー / 音源トラック (bgm.src 値) / レイヤ位置 / params をまとめる。
     全キー欠損でも辞書を返す (`enabled=False`) ことで、UI 側のフォーム生成が単純になる。
@@ -2844,7 +2973,7 @@ def _normalize_bgm_tracks(raw: Any) -> list[dict[str, Any]]:
     return tracks
 
 
-def _normalize_bed_scope(raw: Any) -> dict[str, str]:
+def _normalize_bed_scope(raw: Any, project_settings: Any) -> dict[str, str]:
     """各ベッド項目を project / scene のどちらから取るか。既定は全部 "scene"。
 
     既定を "scene" にしてあるので、既存プロジェクト (シーン 1 個・データは
@@ -2855,10 +2984,11 @@ def _normalize_bed_scope(raw: Any) -> dict[str, str]:
     for key in BED_SCOPE_KEYS:
         value = str(raw.get(key) or "scene").strip().lower()
         out[key] = "project" if value == "project" else "scene"
-    # 制約: ビジュアライザは audioTrackId で BGM を指すので、viz がプロジェクト
-    # 通しなら BGM もプロジェクト通しでなければ「1 個の viz が場面ごとに違う曲を
-    # 解析する」破綻が起きる。
-    if out["visualizer"] == "project":
+    # 制約: プロジェクト通しの viz が BGM を音源にしている (audioTrackId) なら、BGM も
+    # プロジェクト通しでなければ「1 個の viz が場面ごとに違う曲を解析する」破綻が起きる。
+    # 音源なしの viz (コメント欄など) は BGM に依存しないので縛らない。
+    project_viz = project_settings.get("visualizer") if isinstance(project_settings, dict) else None
+    if out["visualizer"] == "project" and visualizer_uses_bgm(project_viz):
         out["bgm"] = "project"
     return out
 
@@ -2890,7 +3020,7 @@ def _scene_bed_is_default(bed: dict[str, Any]) -> bool:
         not bed.get("background")
         and bed.get("videoTrack") is None
         and not bed.get("bgmTracks")
-        and not (bed.get("visualizer") or {}).get("enabled")
+        and not any(spec.get("enabled") for spec in visualizer_layer_specs(bed.get("visualizer")))
         and not (bed.get("breath") or {}).get("amplitudePx")
         and not (bed.get("bpmBob") or {}).get("amplitudePx")
         and bed.get("bpm") is None
@@ -2907,8 +3037,10 @@ def resolve_effective_scene(
     """
     if not isinstance(scene, dict):
         return scene
-    scope = _normalize_bed_scope(scenario.get("bedScope") if isinstance(scenario, dict) else None)
     raw_project = scenario.get("projectSettings") if isinstance(scenario, dict) else None
+    scope = _normalize_bed_scope(
+        scenario.get("bedScope") if isinstance(scenario, dict) else None, raw_project,
+    )
     if all(v == "scene" for v in scope.values()) and not isinstance(raw_project, dict):
         return scene
     project_bed = _normalize_scene_bed(raw_project)
@@ -2956,7 +3088,7 @@ def normalize_scenario(scenario: dict[str, Any], manifest: dict[str, Any]) -> di
     project_bed = _normalize_scene_bed(scenario.get("projectSettings"))
     if not _scene_bed_is_default(project_bed):
         out["projectSettings"] = project_bed
-    bed_scope = _normalize_bed_scope(scenario.get("bedScope"))
+    bed_scope = _normalize_bed_scope(scenario.get("bedScope"), project_bed)
     if any(value != "scene" for value in bed_scope.values()):
         out["bedScope"] = bed_scope
     return out

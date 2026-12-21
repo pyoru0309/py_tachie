@@ -126,6 +126,7 @@ export function fillConfigForm() {
   elements.lipDbFloor.value = lipSync.dbFloor ?? -55;
   elements.lipDbCeil.value = lipSync.dbCeil ?? -18;
   elements.lipSmoothing.value = lipSync.smoothing ?? 0.2;
+  if (elements.lipCloseSensitivity) elements.lipCloseSensitivity.value = lipSync.closeSensitivity ?? 0.5;
   fillMotionConfigForm();
   fillTelopDefaultsForm();
   syncColorDisplays();
@@ -503,6 +504,7 @@ export async function saveConfig() {
       dbFloor: Number(elements.lipDbFloor.value),
       dbCeil: Number(elements.lipDbCeil.value),
       smoothing: Number(elements.lipSmoothing.value),
+      closeSensitivity: elements.lipCloseSensitivity ? Number(elements.lipCloseSensitivity.value) : 0.5,
     },
     motion: collectMotionConfig(),
     telopDefaults: collectTelopDefaultsConfig(),

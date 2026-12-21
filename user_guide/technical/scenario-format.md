@@ -87,6 +87,7 @@
 | `background` | 静止画背景パス (videoTrack を使う場合は空でも可) |
 | `videoTrack` | 動画背景。`fit` (cover/contain/fit)、`muted`、`loop`、`trim`、`speed` を持つ |
 | `bgmTracks` | BGM 配列。`volume` / `trimStartSec` / `fadeInSec` / `fadeOutSec` / `useForLipSync` / `lipSyncCharacterIds` / `lipSyncMidi` / `loop` を持つ |
+| `visualizer` | ビジュアライザ。`enabled` / `pluginKey` / `audioTrackId` (BGM の `src`) / `layer` (`below_bg` / `above_bg` / `above_chars` / `above_fg`) / `params`。重ねがけの 2 枚目以降は `extraLayers` に同じ形の配列で入る (最大 7、後ろほど手前)。**1 枚だけのときは `extraLayers` を出力しない** |
 | `soundEffects` | 効果音配列。`{ id, src, startFrame, durationFrame, loop, fadeInSec, fadeOutSec, audioOffsetSec, volume, linkedCutId }` を持つ。詳細は下記 |
 | `videoLayers` | 動画レイヤー配列。短いクリップ (タイトル / トランジション / 解説動画) を任意区間に置く。下記参照 |
 | `bpm` | 任意。テロップやモーションの拍合わせに使用 |
@@ -107,12 +108,12 @@
   "offsetMs": -120,
   "tracks": [
     { "index": 1, "characterIds": ["maki"] },
-    { "index": 2, "characterIds": ["moca"] }
+    { "index": 2, "characterIds": ["moca"], "language": "en" }
   ]
 }
 ```
 
-MIDI の時刻はそのトラックの音源ファイルの時刻 (トリム・ループ込み) に対応し、`offsetMs` だけずらします (+ で遅らせる)。`tracks[].index` は MIDI ファイル内のトラック番号 (0 始まり)。MIDI に割り当てたキャラは、キャラ専用の口パク入力より MIDI が優先されます。カットに話者音声 (`cut.audio`) があれば、そのカットの話者はセリフ音声で口パクします。詳細は [歌・デュエットの口パク](../tutorials/singing-lipsync.md)。`loop` を ON にするとシーン終端まで素材を繰り返し再生します (複数 BGM が ON でも排他ではなく、それぞれ独立にループ)。
+MIDI の時刻はそのトラックの音源ファイルの時刻 (トリム・ループ込み) に対応し、`offsetMs` だけずらします (+ で遅らせる)。`tracks[].index` は MIDI ファイル内のトラック番号 (0 始まり)。`tracks[].language` は歌詞の言語 (`ja` / `en`。省略時は歌詞から自動判定)。MIDI に割り当てたキャラは、キャラ専用の口パク入力より MIDI が優先されます。カットに話者音声 (`cut.audio`) があれば、そのカットの話者はセリフ音声で口パクします。詳細は [歌・デュエットの口パク](../tutorials/singing-lipsync.md)。`loop` を ON にするとシーン終端まで素材を繰り返し再生します (複数 BGM が ON でも排他ではなく、それぞれ独立にループ)。
 
 `soundEffects[]` はシーン中の任意位置に置ける効果音で、`startFrame` から `durationFrame` フレームだけ再生されます。`durationFrame=0` はアセット末尾までの自然終了。`loop=true` で素材長 < 区間長のとき素材を繰り返し、`audioOffsetSec` で素材内の頭出し位置 (= 素材の途中から鳴らす) を指定できます。`fadeInSec` / `fadeOutSec` は区間全体の先頭と末尾にだけ掛かります (= ループ反復の境目には掛けない)。同じ時刻に複数の効果音を重ねることもできます。書き出しでは `adelay` + `volume` + `atrim` で `amix` に合流します。
 
@@ -150,6 +151,9 @@ MIDI の時刻はそのトラックの音源ファイルの時刻 (トリム・�
   "audioDelaySec": 0,
   "transition": { "type": "crossfade", "durationFrame": 12 },
   "speakerCharacterId": "character_1",
+  "coSpeakers": [
+    { "characterId": "character_2", "audio": "projects/default/assets/audio/voice2.wav", "audioDelaySec": 0.5 }
+  ],
   "state": { /* ... */ }
 }
 ```
@@ -160,9 +164,10 @@ MIDI の時刻はそのトラックの音源ファイルの時刻 (トリム・�
 | `startFrame` | シーン上のカット開始フレーム (project fps = 24 固定) |
 | `durationFrame` | カットの表示フレーム数 (最小 1 frame) |
 | `audio` | 音声素材のパス。空文字なら無音 |
-| `audioDelaySec` | 発話ディレイ (秒)。話者音声 (`audio`) を冒頭から遅らせて鳴らす。既定 `0`。カット尺を越える値はクランプ。preview / export 共通 |
+| `audioDelaySec` | 発話ディレイ (秒)。話者音声 (`audio`) を冒頭から遅らせて鳴らす。既定 `0`。カット尺を越える値はクランプ。**マイナス** (下限 `-10`) は声の頭を詰める = 音声をその秒数ぶん途中から鳴らす。preview / export / 口パク共通 |
 | `transition` | カット入りトランジション (下記)。`null` / `{type:"none"}` で無効 |
 | `speakerCharacterId` | 話者キャラクターのカット内 ID |
+| `coSpeakers` | 同時に話すキャラ (最大 8)。`characterId` (カット内 ID) / `audio` (そのキャラの声。空なら声なし) / `audioDelaySec` (そのキャラの声だけの発話ディレイ。マイナスで声の頭を詰める)。声は話者音声に重ねて mux し、口パクはそれぞれの声 (同名 `.lab` があれば母音) で動く。非話者として暗くせず、話者名は「・」でつなぐ。セリフ本文・字幕はメインの話者のまま。メインの話者と同じキャラ・カットに居ないキャラの項目は無視。**居ないカットではキーを出力しない** |
 | `state` | 背景・セリフ・キャラクター状態 |
 
 > **タイムコードはフレームベース**: スキーマ上はすべて `startFrame` / `durationFrame` で管理し、UI の表示は `MM:SS.FF` (`bindTimecodeInput` でフォーム入力をフレームへ正規化) です。書き出し fps は 8 / 12 / 24 から独立に選べます。
@@ -242,7 +247,7 @@ MIDI の時刻はそのトラックの音源ファイルの時刻 (トリム・�
 | `startY` / `endY` | 任意 (px) | 平行移動量。正で絵が下へ動く |
 | `easing` | `linear` / `ease_in` / `ease_out` / `ease_in_out` | 補間曲線。既定は `ease_in_out` |
 
-補間はカット先頭 (`t = 0`) からカット末尾 (`t = 1`) まで。適用対象は **背景画像・背景動画・前景・キャラクター・動画レイヤー・ビジュアライザー** で、セリフ枠・テロップ・背景色の塗りつぶしは対象外 (画面に固定されます)。
+補間はカット先頭 (`t = 0`) からカット末尾 (`t = 1`) まで。適用対象は **背景画像・背景動画・前景・キャラクター・動画レイヤー・ビジュアライザー** (画面固定を宣言したビジュアライザ = コメント欄・ローディング画面・エンドロールを除く) で、セリフ枠・テロップ・背景色の塗りつぶしは対象外 (画面に固定されます)。
 
 ## キャラクター状態
 
@@ -289,6 +294,7 @@ MIDI の時刻はそのトラックの音源ファイルの時刻 (トリム・�
 | `aura` | オーラ (キャラの特殊効果、2026-10 追加)。`{ "enabled": true, "style": "flame"\|"spike"\|"glow", "color", "color2", "size", "margin", "rise", "intensity", "speed", "detail", "front", "when": "always"\|"speaking", "fadeSec" }`。`size` = 広がる幅 (px、4〜300)、`margin` = 体との間隔 (px、0〜400。この内側には描かない)、`rise` = 炎・筋が伸びる量 (size の倍率、0〜6)、`outward` = 外へ広がる割合 (0 = 平行に真上 〜 1 = 体の中心から放射状)、`density` = 鋭い筋の本数の倍率 (0.2〜3)、`lineCount` / `lineColor` = 集中線の箇所の数 (0〜8) と色、`intensity` = 明るさ (0〜3)、`speed` = 速さ (0〜20)、`detail` = ゆらぎの細かさ (0〜1)、`front` = キャラの前に重ねる量 (0〜1)、`when: "speaking"` = 口パクしているときだけ (消えるまで `fadeSec` 秒)。無効 / 未設定は `null` |
 | `lightning` | 雷 (キャラの特殊効果、2026-10 追加)。`{ "enabled": true, "color", "shape": "outward"\|"hug"\|"mix", "margin" (体との間隔 px), "count" (1〜60), "length" (px), "width" (px、0.5〜40), "duration" (1 本が光る秒), "gap" (次に光るまでの間の秒。旧 "frequency" (回/秒) は 1/frequency − duration に読み替え), "branches" (0〜4), "jitter" (0〜1), "front" (0〜1 = キャラの前に出る割合), "when", "fadeSec" }`。無効 / 未設定は `null` |
 | `streaks` | 光の筋 (キャラの特殊効果、2026-10 追加)。`{ "enabled": true, "color", "count" (1〜60), "length" (px), "width" (px), "speed" (px/秒), "spread" (キャラの幅に対する倍率), "front" (0〜1), "when", "fadeSec" }`。無効 / 未設定は `null` |
+| `lightTransition` | 光の登場・退場 (光の粒で集まる / 飛び散る、2026-12 追加)。`{ "in": { "enabled", "startSec", "gatherSec", "holdSec", "revealSec" }, "out": { "enabled", "glowSec", "scatterSec", "endMarginSec" }, "color", "core", "shade" (0〜1), "intensity" (0〜3), "halo" (0〜2), "density" (0.2〜3), "particleSize" (px), "spread" (キャラの高さに対する倍率), "direction" ("radial" / "up" / "down" / "left" / "right" / "swirl"), "order" ("random" / "top" / "bottom" / "center" / "edge"), "seed" }`。退場はカット終了から逆算。登場も退場も無効 / 未設定は `null` |
 | `crop` | マルチキャラレイアウト用の矩形クリップ `{ x, y, width, height }` (1920×1080 絶対座標)。`null` / 未設定なら全画面表示 |
 | `layoutSlot` | マルチキャラレイアウトのスロット index (0 始まり)。 編集ダイアログ再開時の表示順を保つために保存 |
 
@@ -349,7 +355,8 @@ X/Y はキャラ基準位置からの相対オフセット、拡大率はキャ�
     "stretch": { "anchorY": 0.55, "topY": 0.18, "volume": 0.5 },
     "pins": [
       { "id": "pin_1", "kind": "sway", "x": 0.22, "y": 0.3, "radius": 0.07,
-        "amount": 0.15, "angleDeg": 0, "periodSec": 2.0, "phase": 0.0 },
+        "amount": 0.15, "angleDeg": 0, "periodSec": 2.0, "phase": 0.0,
+        "target": "bangs", "style": "wind" },
       { "id": "pin_2", "kind": "fixed", "x": 0.5, "y": 0.13, "radius": 0.1,
         "amount": 0.15, "angleDeg": 0, "periodSec": 2.0, "phase": 0.0 }
     ]
@@ -369,6 +376,8 @@ X/Y はキャラ基準位置からの相対オフセット、拡大率はキャ�
 | `pins[].angleDeg` | 揺れる向き (度)。0 = 左右、90 = 上下 |
 | `pins[].periodSec` | 1 往復の秒数 |
 | `pins[].phase` | 位相 0〜1 |
+| `pins[].target` | 効かせる板。省略 = `all` (全体) / `hair` (前髪 + 後ろ髪) / `bangs` (前髪) / `backHair` (後ろ髪)。`all` 以外のピンがあるキャラは、前髪・後ろ髪を体と別の板で描く |
+| `pins[].style` | 揺れ方。省略 = `sway` (往復) / `wind` (向きの側へ流れたまま、はためく) |
 
 ピンは最大 16 本です。比率で持つので、カットごとの位置・拡大率が変わっても同じ場所を指します。カット側の量は、キャラ設定の `bob.target` (伸縮) と `sway.strength` (揺れピンの強さ) で決まります。
 

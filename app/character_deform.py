@@ -11,8 +11,13 @@
       },
       "pins": [           # 揺れピン (最大 16)
         {"id": "pin_1", "kind": "sway", "x": 0.42, "y": 0.18, "radius": 0.08,
-         "amount": 0.15, "angleDeg": 0, "periodSec": 2.0, "phase": 0.0}
+         "amount": 0.15, "angleDeg": 0, "periodSec": 2.0, "phase": 0.0,
+         "target": "bangs",   # 効かせる板: 省略 = all (全体) / bangs / backHair / hair (前髪 + 後ろ髪)
+         "style": "wind"}     # 揺れ方: 省略 = sway (往復) / wind (一方向に流れてはためく)
       ]
+
+髪が対象のピン (target が all 以外) を持つキャラは、前髪・後ろ髪を体と別の板に焼く
+(`deform_needs_hair_split`)。target / style は既定値のときは書かない (既存データを変えない)。
     }
 """
 from __future__ import annotations
@@ -21,6 +26,8 @@ import re
 from typing import Any
 
 MAX_PINS = 16
+PIN_TARGETS = ("all", "bangs", "backHair", "hair")
+PIN_STYLES = ("sway", "wind")
 
 
 def _ratio(value: Any) -> float | None:
@@ -79,7 +86,7 @@ def _normalize_pin(raw: dict[str, Any], index: int) -> dict[str, Any] | None:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", pin_id):
         pin_id = f"pin_{index + 1}"
     angle = _number(raw.get("angleDeg"), 0.0, -360.0, 360.0, 1)
-    return {
+    pin: dict[str, Any] = {
         "id": pin_id,
         "kind": "fixed" if raw.get("kind") == "fixed" else "sway",
         "x": x,
@@ -90,6 +97,22 @@ def _normalize_pin(raw: dict[str, Any], index: int) -> dict[str, Any] | None:
         "periodSec": _number(raw.get("periodSec"), 2.0, 0.2, 20.0, 2),
         "phase": _number(raw.get("phase"), 0.0, 0.0, 1.0, 3),
     }
+    target = raw.get("target")
+    if target in PIN_TARGETS and target != "all":
+        pin["target"] = target
+    if raw.get("style") == "wind":
+        pin["style"] = "wind"
+    return pin
+
+
+def deform_needs_hair_split(deform: Any) -> bool:
+    """髪 (前髪 / 後ろ髪) だけに効かせるピンがあるか。あれば髪を別の板に焼く。"""
+    if not isinstance(deform, dict):
+        return False
+    return any(
+        isinstance(pin, dict) and pin.get("target") in PIN_TARGETS and pin.get("target") != "all"
+        for pin in deform.get("pins") or []
+    )
 
 
 _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -189,6 +212,59 @@ def normalize_character_streaks(raw: Any) -> dict[str, Any] | None:
         "front": _number(raw.get("front"), 0.3, 0.0, 1.0, 2),
         "when": _when(raw),
         "fadeSec": _number(raw.get("fadeSec"), 0.3, 0.0, 5.0, 2),
+    }
+
+
+_LIGHT_DIRECTIONS = ("radial", "up", "down", "left", "right", "swirl")
+_LIGHT_ORDERS = ("random", "top", "bottom", "center", "edge")
+
+
+def normalize_character_light_transition(raw: Any) -> dict[str, Any] | None:
+    """カットのキャラ設定の光の登場・退場 (dev_docs/plans/character-light-transition.md)。
+
+    登場 (in) も退場 (out) も無効 / 未設定なら None。描画は
+    static/js/renderer/effects/light-transition.js (normalizeLightTransition と同じ範囲に揃える)。
+    """
+    if not isinstance(raw, dict):
+        return None
+    raw_in = raw.get("in") if isinstance(raw.get("in"), dict) else {}
+    raw_out = raw.get("out") if isinstance(raw.get("out"), dict) else {}
+    in_on = bool(raw_in.get("enabled"))
+    out_on = bool(raw_out.get("enabled"))
+    if not in_on and not out_on:
+        return None
+
+    def color(value: Any, fallback: str) -> str:
+        text = str(value or "").strip()
+        return text.lower() if _COLOR_RE.fullmatch(text) else fallback
+
+    direction = raw.get("direction")
+    order = raw.get("order")
+    return {
+        "in": {
+            "enabled": in_on,
+            "startSec": _number(raw_in.get("startSec"), 0.0, 0.0, 60.0, 3),
+            "gatherSec": _number(raw_in.get("gatherSec"), 1.2, 0.1, 10.0, 3),
+            "holdSec": _number(raw_in.get("holdSec"), 0.3, 0.0, 10.0, 3),
+            "revealSec": _number(raw_in.get("revealSec"), 0.5, 0.0, 10.0, 3),
+        },
+        "out": {
+            "enabled": out_on,
+            "glowSec": _number(raw_out.get("glowSec"), 0.4, 0.0, 10.0, 3),
+            "scatterSec": _number(raw_out.get("scatterSec"), 1.2, 0.1, 10.0, 3),
+            "endMarginSec": _number(raw_out.get("endMarginSec"), 0.0, 0.0, 60.0, 3),
+        },
+        "color": color(raw.get("color"), "#8fe3ff"),
+        "core": color(raw.get("core"), "#ffffff"),
+        "shade": _number(raw.get("shade"), 0.15, 0.0, 1.0, 2),
+        "intensity": _number(raw.get("intensity"), 1.0, 0.0, 3.0, 2),
+        "halo": _number(raw.get("halo"), 0.6, 0.0, 2.0, 2),
+        "density": _number(raw.get("density"), 1.0, 0.2, 3.0, 2),
+        "particleSize": _number(raw.get("particleSize"), 6.0, 1.0, 24.0, 1),
+        "spread": _number(raw.get("spread"), 1.0, 0.1, 3.0, 2),
+        "direction": direction if direction in _LIGHT_DIRECTIONS else "radial",
+        "order": order if order in _LIGHT_ORDERS else "random",
+        "seed": int(_number(raw.get("seed"), 0, 0, 9999, 0)),
     }
 
 

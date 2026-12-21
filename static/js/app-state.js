@@ -8,6 +8,7 @@ import { option, fillSelect } from "./utils.js";
 import { attachScenarioCutsAlias, cutStartSec, cutDurationSec } from "./scenario.js";
 import { PROJECT_FPS, formatTimecode, framesToSec, secToFrames } from "./timecode.js";
 import { clearHistory, recordHistory } from "./history.js";
+import { renderCoSpeakers } from "./co-speakers.js";
 import {
   selectedCharacter,
   loadCharacterIntoControls,
@@ -32,6 +33,7 @@ export function fillAudioSelect(selected = elements.audio.value) {
   fillSelect(elements.audioSelect, state.manifest.audio || [], true);
   ensureSelectValue(elements.audioSelect, selected);
   elements.audioPathDisplay.textContent = selected || "音声未選択";
+  renderCoSpeakers();
 }
 
 function fillBackgroundSelect() {

@@ -23,6 +23,7 @@ from .character_deform import (
     normalize_character_aura,
     normalize_character_lightning,
     normalize_character_streaks,
+    normalize_character_light_transition,
 )
 from .paths import STATE_DIR
 
@@ -33,6 +34,7 @@ _NORMALIZERS = {
     "aura": normalize_character_aura,
     "lightning": normalize_character_lightning,
     "streaks": normalize_character_streaks,
+    "lightTransition": normalize_character_light_transition,
 }
 EFFECT_KINDS = tuple(_NORMALIZERS)
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -86,7 +88,7 @@ def save_effect_presets(payload: dict[str, Any]) -> dict[str, list[dict[str, Any
     """payload = {"kind": "aura" | "lightning" | "streaks", "presets": [...]}。その系統だけ置き換える。"""
     kind = str((payload or {}).get("kind") or "")
     if kind not in _NORMALIZERS:
-        raise ValueError("kind は aura / lightning / streaks のいずれかです")
+        raise ValueError("kind は aura / lightning / streaks / lightTransition のいずれかです")
     presets = load_effect_presets()
     presets[kind] = _normalize_list(kind, payload.get("presets"))
     EFFECT_PRESETS_PATH.parent.mkdir(parents=True, exist_ok=True)

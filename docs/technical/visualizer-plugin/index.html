@@ -259,6 +259,8 @@
       
         
       
+        
+      
     
     
     
@@ -459,6 +461,34 @@
     
   
     体の一部を動かす（伸縮・揺れピン）
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/head-rig/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    頭を動かす（頭部リグ・アドバンスド）
   
 
     
@@ -1778,6 +1808,13 @@
 </span><span id="__span-1-18"><a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a><span class="c1"># 音声解析が必要な場合のみ実装する (任意)</span>
 </span><span id="__span-1-19"><a id="__codelineno-1-19" name="__codelineno-1-19" href="#__codelineno-1-19"></a><span class="k">def</span><span class="w"> </span><span class="nf">gl_data_streams</span><span class="p">(</span><span class="n">params</span><span class="p">,</span> <span class="n">audio</span><span class="p">,</span> <span class="n">time_grid_sec</span><span class="p">,</span> <span class="n">fps</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="nb">dict</span><span class="p">]:</span>
 </span><span id="__span-1-20"><a id="__codelineno-1-20" name="__codelineno-1-20" href="#__codelineno-1-20"></a>    <span class="o">...</span>
+</span><span id="__span-1-21"><a id="__codelineno-1-21" name="__codelineno-1-21" href="#__codelineno-1-21"></a>
+</span><span id="__span-1-22"><a id="__codelineno-1-22" name="__codelineno-1-22" href="#__codelineno-1-22"></a><span class="c1"># 任意。解析ではない「静的な付帯データ」を JS へ渡す。戻り値 (JSON 化できる dict) は</span>
+</span><span id="__span-1-23"><a id="__codelineno-1-23" name="__codelineno-1-23" href="#__codelineno-1-23"></a><span class="c1"># scene-bundle の viz.gl.static → ブラウザ側の ctx.staticData にそのまま乗る。</span>
+</span><span id="__span-1-24"><a id="__codelineno-1-24" name="__codelineno-1-24" href="#__codelineno-1-24"></a><span class="c1"># project_ctx はプロジェクトの ProjectContext (project_ctx.root がプロジェクトの実フォルダ)。</span>
+</span><span id="__span-1-25"><a id="__codelineno-1-25" name="__codelineno-1-25" href="#__codelineno-1-25"></a><span class="c1"># 例: comment_feed が、視聴者名リストで参照されたアイコン画像の {ファイル名: URL} を返す。</span>
+</span><span id="__span-1-26"><a id="__codelineno-1-26" name="__codelineno-1-26" href="#__codelineno-1-26"></a><span class="k">def</span><span class="w"> </span><span class="nf">gl_static_data</span><span class="p">(</span><span class="n">params</span><span class="p">,</span> <span class="n">project_ctx</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">:</span>
+</span><span id="__span-1-27"><a id="__codelineno-1-27" name="__codelineno-1-27" href="#__codelineno-1-27"></a>    <span class="o">...</span>
 </span></code></pre></div>
 <p><code>GL_MODULE</code> が宣言されていないプラグインは UI に出さずスキップされます (起動ログに <code>[visualizer] skipping &lt;file&gt;: GL_MODULE が定義されていません</code> が出ます)。</p>
 <h3 id="params"><code>PARAMS</code> の書き方<a class="headerlink" href="#params" title="Permanent link">&para;</a></h3>
@@ -1816,8 +1853,36 @@
 <td>フォント太さセレクタ</td>
 <td><code>str</code> (内部 ID、<code>"regular"</code> / <code>"bold"</code> 等)</td>
 </tr>
+<tr>
+<td><code>text</code></td>
+<td>1 行の文字入力</td>
+<td><code>str</code></td>
+</tr>
+<tr>
+<td><code>textarea</code></td>
+<td>複数行の文字入力。<code>rows</code> = 行数、<code>snippets=[{"label", "text"}]</code> = 挿入ボタン、<code>help=[["書き方", "説明"], ...]</code> = 開閉式の一覧 (いずれも任意)</td>
+<td><code>str</code></td>
+</tr>
+<tr>
+<td><code>midi_file</code></td>
+<td>MIDI ファイルセレクタ (<code>options</code> の固定選択肢 + <code>assets/midi</code> の MIDI)</td>
+<td><code>str</code> (相対パス)</td>
+</tr>
+<tr>
+<td><code>project</code></td>
+<td>プロジェクトを 1 つ選ぶセレクタ (先頭は「(なし)」、自分自身は出ない)。例: コメント欄の「前のパートから続ける」</td>
+<td><code>str</code> (プロジェクト ID、空 = なし)</td>
+</tr>
+<tr>
+<td><code>comment_feed</code></td>
+<td>コメント欄ビジュアライザ専用の登録エディタ (視聴者名 / コメント群 / 切り替え表)</td>
+<td><code>dict</code> (<code>{names, groups[], schedule[]}</code>)</td>
+</tr>
 </tbody>
 </table>
+<p>どの type でも <code>showWhen</code> を付けると、他のパラメータの値が合うときだけ表示できます
+(例: <code>"showWhen": {"theme": ["chat_panel"]}</code> = <code>theme</code> が <code>chat_panel</code> のときだけ出す)。
+値は隠れていても保存されます。<code>hint</code> は入力欄の下に出る補足文です。</p>
 <p>例:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="n">PARAMS</span> <span class="o">=</span> <span class="p">[</span>
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>    <span class="p">{</span><span class="s2">&quot;key&quot;</span><span class="p">:</span> <span class="s2">&quot;color&quot;</span><span class="p">,</span>      <span class="s2">&quot;type&quot;</span><span class="p">:</span> <span class="s2">&quot;color&quot;</span><span class="p">,</span>  <span class="s2">&quot;default&quot;</span><span class="p">:</span> <span class="s2">&quot;#ffffff&quot;</span><span class="p">,</span> <span class="s2">&quot;label&quot;</span><span class="p">:</span> <span class="s2">&quot;色&quot;</span><span class="p">},</span>
@@ -1908,9 +1973,12 @@
 </span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">    </span><span class="nx">object3D</span><span class="p">,</span><span class="w">           </span><span class="c1">// THREE.Object3D。scene にそのまま add される</span>
 </span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">    </span><span class="nx">update</span><span class="p">(</span><span class="nx">frameState</span><span class="p">),</span><span class="w"> </span><span class="c1">// 毎フレーム呼ばれる。texture.needsUpdate = true で反映</span>
 </span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">    </span><span class="nx">dispose</span><span class="p">(),</span><span class="w">          </span><span class="c1">// scene 切替時に呼ばれる。geom / mat / texture の解放</span>
-</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">  </span><span class="p">};</span>
-</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="p">}</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">    </span><span class="nx">screenFixed</span><span class="p">,</span><span class="w">        </span><span class="c1">// 任意。true なら画面に固定 (ケンバーンズのズーム・パンに付いて動かない)</span>
+</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">  </span><span class="p">};</span>
+</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="p">}</span>
 </span></code></pre></div>
+<p>既定ではビジュアライザは背景・キャラと同じ「絵」の側に置かれ、カットのケンバーンズで一緒に拡大・移動します。コメント欄のような <strong>画面 UI</strong> は <code>screenFixed: true</code> を返すと、テロップと同じく画面に固定されます。</p>
+<p>1 つのシーンに複数のビジュアライザを重ねられるため、同じプラグインが同時に何枚も作られることがあります。状態はモジュール変数ではなく <code>createVisualizerLayer</code> の中に持ってください。<code>renderOrder</code> は scene-builder が生成時に <code>object3D</code> 以下の全メッシュへ上書きします。<strong>後から足したメッシュには当たらない</strong> ので、必要な分は最初に作っておき <code>visible</code> で切り替えます。</p>
 <h3 id="ctx-createvisualizerlayer"><code>ctx</code> (createVisualizerLayer の引数)<a class="headerlink" href="#ctx-createvisualizerlayer" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -1982,9 +2050,29 @@
 <td><code>{family: cssStack, weight: "400"}</code> を返す</td>
 </tr>
 <tr>
+<td><code>defaultFontId</code></td>
+<td><code>string</code></td>
+<td>プロジェクトの既定書体の ID。<code>params.fontFamily</code> が空欄 (プロジェクト既定) のとき、これを <code>fontResolver</code> に渡すと既定書体と指定の太さが使われる (<code>fontResolver("")</code> は互換のため LINE Seed JP の標準の太さを返す)</td>
+</tr>
+<tr>
 <td><code>background</code></td>
 <td><code>object</code></td>
 <td>自分より下のレイヤーの見た目情報 (色 / 平均色 / 輝度 / 反対色 / source)。詳細は次節</td>
+</tr>
+<tr>
+<td><code>sceneBpm</code></td>
+<td><code>number</code></td>
+<td>シーンの BPM (未設定なら <code>0</code>)</td>
+</tr>
+<tr>
+<td><code>timelineOffsetSec</code></td>
+<td><code>number</code></td>
+<td>シーンのプロジェクト内開始秒。<code>frameState.sceneSec + timelineOffsetSec</code> が <strong>タイムラインの目盛りと同じ絶対時刻</strong> になる (ビジュアライザがシーンごとでもプロジェクト通しでも同じ意味)。プレビュー / 書き出しで同値</td>
+</tr>
+<tr>
+<td><code>staticData</code></td>
+<td><code>object</code></td>
+<td>サーバ側 <code>gl_static_data</code> の戻り値 (未実装なら <code>{}</code>)</td>
 </tr>
 </tbody>
 </table>
@@ -2319,6 +2407,12 @@ contract のまま <code>THREE.Object3D</code> / <code>THREE.InstancedMesh</code
 <td>光る図形 (角丸四角 / 円 / 三角 / 星)</td>
 <td>ネオン輪郭の図形が一定方向に流れる + 背景パターン</td>
 <td>SDF (<code>sdRoundedBox</code> / <code>sdCircle</code> / <code>sdEquilateralTriangle</code> / <code>sdStar5</code>) を <code>vShapeId</code> で分岐、per-instance に色・線幅をバラつかせる例。背景模様 (水玉 / 格子 / 横線 / 縦線) も同梱</td>
+</tr>
+<tr>
+<td><code>comment_feed</code></td>
+<td>コメント欄 (配信風)</td>
+<td>登録テキストから名前・コメントをランダムに選び、下から上へ流す。タイムラインの時刻でコメント群を切り替え</td>
+<td>音声なし。<strong>時刻だけから見た目を再現する決定的シミュレーション</strong> (到着列はプロジェクト時刻の固定原点から生成するのでカットごとに作り直しても同じ)、純ロジックを <code>comment-feed-core.js</code> に分けて Node でテスト、<code>gl_static_data</code> / <code>timelineOffsetSec</code> / <code>defaultFontId</code> / <code>screenFixed</code> / <code>comment_feed</code>・<code>text</code> 型と <code>showWhen</code> の利用例。欄の大きさだけの canvas を貼り、見た目が変わらないフレームは upload しない</td>
 </tr>
 <tr>
 <td><code>wave_ribbons</code></td>

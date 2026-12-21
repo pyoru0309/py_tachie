@@ -4,6 +4,15 @@
 // ・テキスト/テロップ既定値の差分一括反映
 // ・promptBulkApply / promptApplyToAllCuts / promptApplyToAllTelops（共通ダイアログ）
 
+import {
+  MAX_VISUALIZER_LAYERS,
+  addVisualizerLayer,
+  anyVisualizerEnabled,
+  emptyVisualizerLayer,
+  moveVisualizerLayer,
+  removeVisualizerLayer,
+  visualizerLayers,
+} from "./visualizer-layers.js";
 import { state } from "./state.js";
 import { elements } from "./elements.js";
 import { showToast, migrateInDialogToasts } from "./toast.js";
@@ -13,12 +22,14 @@ import { fontDisplayName, globalWeightLabel, weightItemsForFamily } from "./font
 import { TEXT_DEFAULT_LABELS, TELOP_DEFAULT_LABELS, TELOP_TOP_LEVEL_KEYS } from "./bulk-apply.js";
 import { renderPreview, invalidateRendererCachesForConfigChange } from "./playback.js";
 import { buildBgmLipSyncSection } from "./lipsync-bgm-ui.js";
+import { buildCommentFeedEditor } from "./comment-feed-editor.js";
 import { renderTelopTrack, drawTimeline } from "./timeline.js";
 import {
   BED_SCOPE_KEYS,
   BED_SCOPE_FIELDS,
   BED_SCOPE_LABELS,
   bedScope,
+  isBgmScopeLocked,
   projectSettings,
   resolveSceneBed,
   sceneAtFrame,
@@ -121,11 +132,13 @@ function selectedScene() {
 function syncBedScopeControls() {
   const scope = bedScope();
   const projectMode = isProjectMode();
+  const bgmLocked = isBgmScopeLocked();
   for (const key of BED_SCOPE_KEYS) {
     const row = document.querySelector(`.bed-scope-row[data-bed-scope="${key}"]`);
     if (!row) continue;
     for (const radio of row.querySelectorAll('input[type="radio"]')) {
       radio.checked = radio.value === scope[key];
+      radio.disabled = key === "bgm" && bgmLocked && radio.value === "scene";
     }
     const active = projectMode ? scope[key] === "project" : scope[key] === "scene";
     const panel = row.closest(".form-tab-panel");
@@ -142,8 +155,25 @@ function syncBedScopeControls() {
           ? `${label}はシーンごとに設定されています。ここでの設定は使われません（データは残ります）。`
           : `${label}はプロジェクト通しに設定されています。ここでの設定は使われません（データは残ります）。`;
       }
+      if (key === "bgm" && bgmLocked) {
+        hint.textContent += " プロジェクト通しのビジュアライザが BGM を音源にしているため、「シーンごと」は選べません。"
+          + "選べるようにするには、プロジェクト設定のビジュアライザで「音源」を「音源なし」にするか、ビジュアライザを「シーンごと」にしてください。";
+      }
     }
   }
+}
+
+// ビジュアライザの編集 (音源を選んだ / 表示を切り替えた / 消した) のあとに呼ぶ。
+// BGM を音源にするプロジェクト通しのビジュアライザができたら BGM も揃え、知らせる。
+function enforceBgmScope() {
+  const scenario = state.scenario;
+  if (!scenario) return;
+  const next = bedScope();
+  if (scenario.bedScope && scenario.bedScope.bgm !== next.bgm && next.bgm === "project") {
+    scenario.bedScope = next;
+    showToast("ビジュアライザの音源に合わせて BGM もプロジェクト通しにしました");
+  }
+  syncBedScopeControls();
 }
 
 // 指定項目のスコープを切り替える。無効化される側に実データがあるときだけ確認する。
@@ -174,12 +204,8 @@ async function requestBedScopeChange(key, nextScope) {
     }
   }
   scenario.bedScope = { ...bedScope(), [key]: nextScope };
-  // 制約: viz をプロジェクト通しにするなら BGM も (audioTrackId が BGM を指すため)。
-  if (key === "visualizer" && nextScope === "project" && scenario.bedScope.bgm !== "project") {
-    scenario.bedScope.bgm = "project";
-    showToast("ビジュアライザに合わせて BGM もプロジェクト通しにしました");
-  }
-  syncBedScopeControls();
+  // 制約: BGM を音源にする viz をプロジェクト通しにするなら BGM も (音源なしなら不要)。
+  enforceBgmScope();
   // BGM のスコープが変わると「再生される BGM」= ビジュアライザの音源候補も変わる。
   renderVisualizerAudioOptions();
   deps.scheduleScenarioSave();
@@ -198,7 +224,7 @@ function bedFieldsHaveData(key, bed) {
     } else if (field === "videoTrack") {
       if (value && value.src) return true;
     } else if (field === "visualizer") {
-      if (value && value.enabled) return true;
+      if (anyVisualizerEnabled(value)) return true;
     } else if (field === "breath" || field === "bpmBob") {
       if (Number(value?.amplitudePx) > 0) return true;
     } else if (value) {
@@ -362,15 +388,133 @@ function renderVisualizerAudioOptions(selected = null) {
   select.value = current;
 }
 
-async function fillSceneVisualizerSection() {
-  const scene = bedTarget();
-  if (!scene.visualizer || typeof scene.visualizer !== "object") {
-    scene.visualizer = { enabled: false, pluginKey: "", audioTrackId: "", layer: "above_bg", params: {} };
+// 重ねがけ: 編集欄 (下のフォーム) は「選択中の 1 枚」だけを映す。
+//   vizSelection.owner  = 一覧を出している scene.visualizer (別のシーンを開いたら選択を戻す)
+//   vizFormLayer        = いまフォームに値が入っている 1 枚。フォーム → state の書き戻しは
+//                         必ずこれに対して行う (選択を切り替えた直後に、前の 1 枚の値を
+//                         別の 1 枚へ書き込まないため)。
+const vizSelection = { owner: null, index: 0 };
+let vizFormLayer = null;
+
+function sceneVisualizer() {
+  const bed = bedTarget();
+  if (!bed) return null;
+  if (!bed.visualizer || typeof bed.visualizer !== "object") bed.visualizer = emptyVisualizerLayer();
+  return bed.visualizer;
+}
+
+function selectedVizLayer() {
+  const viz = sceneVisualizer();
+  const layers = visualizerLayers(viz);
+  if (vizSelection.owner !== viz) {
+    vizSelection.owner = viz;
+    vizSelection.index = 0;
   }
-  const viz = scene.visualizer;
+  vizSelection.index = Math.max(0, Math.min(vizSelection.index, layers.length - 1));
+  return layers[vizSelection.index] || null;
+}
+
+// 一覧に対する操作の共通形: フォームの値を確定 → 操作 → 選択を移して描き直し。
+// 保存・プレビュー・履歴はダイアログを閉じたときに 1 回 (commitSceneFromDialog)。
+function editVizLayers(edit) {
+  applySceneFieldsFromDialog();
+  const viz = sceneVisualizer();
+  if (!viz) return;
+  selectedVizLayer();
+  vizFormLayer = null; // 並べ替え・削除で「1 枚目」の実体が入れ替わるため、書き戻し先を外す
+  const next = edit(viz);
+  if (Number.isInteger(next) && next >= 0) vizSelection.index = next;
+  enforceBgmScope();
+  fillSceneVisualizerSection();
+}
+
+export function addSceneVisualizerLayer() {
+  editVizLayers((viz) => {
+    const layers = visualizerLayers(viz);
+    // まだ何も使っていない (1 枚目が無効のまま) なら、それを有効にするだけでよい。
+    if (layers.length === 1 && !layers[0].enabled) {
+      layers[0].enabled = true;
+      return 0;
+    }
+    const at = addVisualizerLayer(viz);
+    if (at < 0) showToast(`重ねられるのは ${MAX_VISUALIZER_LAYERS} 枚までです`, "error");
+    return at;
+  });
+}
+
+function renderVizLayerList(plugins) {
+  const list = elements.sceneVisualizerLayerList;
+  const viz = sceneVisualizer();
+  if (!list || !viz) return;
+  const layers = visualizerLayers(viz);
+  list.innerHTML = "";
+  if (elements.sceneVisualizerAddButton) {
+    elements.sceneVisualizerAddButton.disabled = layers.length >= MAX_VISUALIZER_LAYERS;
+  }
+  const layerLabels = {
+    below_bg: "背景の下", above_bg: "背景の上", above_chars: "キャラの上", above_fg: "前景の上",
+  };
+  // データは奥 → 手前の順。一覧は手前を上に出す (画像編集ソフトのレイヤー欄と同じ)。
+  for (let i = layers.length - 1; i >= 0; i -= 1) {
+    const layer = layers[i];
+    const selected = i === vizSelection.index;
+    const name = plugins.find((p) => p.key === layer.pluginKey)?.name || layer.pluginKey || "(未選択)";
+    const row = document.createElement("div");
+    row.className = `viz-layer-row${selected ? " is-selected" : ""}${layer.enabled ? "" : " is-off"}`;
+
+    const iconButton = (icon, title, onClick, disabled = false) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "viz-layer-icon-button";
+      button.title = title;
+      button.setAttribute("aria-label", `${name}: ${title}`);
+      button.disabled = disabled;
+      const span = document.createElement("span");
+      span.className = "msym";
+      span.setAttribute("aria-hidden", "true");
+      span.textContent = icon;
+      button.append(span);
+      button.addEventListener("click", onClick);
+      return button;
+    };
+
+    const select = document.createElement("button");
+    select.type = "button";
+    select.className = "viz-layer-select";
+    select.setAttribute("aria-pressed", String(selected));
+    const nameEl = document.createElement("span");
+    nameEl.className = "viz-layer-name";
+    nameEl.textContent = name;
+    const posEl = document.createElement("span");
+    posEl.className = "viz-layer-position";
+    posEl.textContent = layerLabels[layer.layer] || layerLabels.above_bg;
+    select.append(nameEl, posEl);
+    select.addEventListener("click", () => editVizLayers(() => i));
+
+    row.append(
+      iconButton(layer.enabled ? "visibility" : "visibility_off", layer.enabled ? "隠す" : "表示する",
+        () => editVizLayers((v) => {
+          const target = visualizerLayers(v)[i];
+          target.enabled = !target.enabled;
+          return i;
+        })),
+      select,
+      iconButton("arrow_upward", "手前へ", () => editVizLayers((v) => moveVisualizerLayer(v, i, 1)), i === layers.length - 1),
+      iconButton("arrow_downward", "奥へ", () => editVizLayers((v) => moveVisualizerLayer(v, i, -1)), i === 0),
+      iconButton("content_copy", "複製", () => editVizLayers((v) => addVisualizerLayer(v, { duplicateOf: i })),
+        layers.length >= MAX_VISUALIZER_LAYERS),
+      iconButton("delete", "削除", () => editVizLayers((v) => removeVisualizerLayer(v, i))),
+    );
+    list.append(row);
+  }
+}
+
+async function fillSceneVisualizerSection() {
+  const viz = selectedVizLayer();
+  if (!viz) return;
   if (elements.sceneVisualizerEnabled) elements.sceneVisualizerEnabled.checked = !!viz.enabled;
   if (elements.sceneVisualizerLayer) {
-    const allowed = new Set(["above_bg", "above_chars", "above_fg"]);
+    const allowed = new Set(["below_bg", "above_bg", "above_chars", "above_fg"]);
     elements.sceneVisualizerLayer.value = allowed.has(viz.layer) ? viz.layer : "above_bg";
   }
 
@@ -379,6 +523,8 @@ async function fillSceneVisualizerSection() {
 
   // プラグイン select (非同期で /api 取得)
   const plugins = await loadVisualizerPlugins();
+  // 一覧の取得を待つ間に別の 1 枚 / 別のシーンへ移っていたら、新しい側の呼び出しに任せる。
+  if (selectedVizLayer() !== viz) return;
   if (elements.sceneVisualizerPlugin) {
     elements.sceneVisualizerPlugin.innerHTML = "";
     if (plugins.length === 0) {
@@ -402,6 +548,8 @@ async function fillSceneVisualizerSection() {
   }
 
   renderSceneVisualizerParams(plugins, viz);
+  vizFormLayer = viz;
+  renderVizLayerList(plugins);
 }
 
 function renderSceneVisualizerParams(plugins, viz) {
@@ -422,6 +570,20 @@ function renderSceneVisualizerParams(plugins, viz) {
     const value = (viz.params && Object.hasOwn(viz.params, spec.key))
       ? viz.params[spec.key]
       : spec.default;
+    if (String(spec.type) === "comment_feed" || String(spec.type) === "textarea") {
+      // 専用エディタ (複数の入力を持つので <label> で包まない)。横幅いっぱいに置く。
+      const block = document.createElement("div");
+      block.className = "visualizer-param visualizer-param-wide";
+      const labelText = document.createElement("span");
+      labelText.className = "visualizer-param-label";
+      labelText.textContent = spec.label || spec.key;
+      block.append(labelText, spec.type === "textarea"
+        ? buildVizTextareaEditor(spec, value)
+        : buildCommentFeedEditor(spec.key, value));
+      if (spec.showWhen) block.dataset.showWhen = JSON.stringify(spec.showWhen);
+      container.append(block);
+      continue;
+    }
     const label = document.createElement("label");
     label.className = "visualizer-param";
     const labelText = document.createElement("span");
@@ -462,6 +624,9 @@ function renderSceneVisualizerParams(plugins, viz) {
         input.append(optionEl);
       }
       input.value = String(value ?? "");
+      // プラグインを切り替えた直後は、同名キーに前のプラグインの値が残っていることがある。
+      // 選択肢に無い値は空欄にせず既定へ戻す。
+      if (input.selectedIndex < 0) input.value = String(spec.default ?? "");
       label.append(input);
     } else if (type === "font") {
       // プロジェクトの manifest.config.fonts から自動生成。
@@ -480,6 +645,31 @@ function renderSceneVisualizerParams(plugins, viz) {
       }
       input.value = String(value ?? "");
       label.append(input);
+    } else if (type === "text") {
+      input = document.createElement("input");
+      input.type = "text";
+      if (spec.placeholder) input.placeholder = String(spec.placeholder);
+      input.value = String(value ?? "");
+      label.append(input);
+    } else if (type === "project") {
+      // 別プロジェクトを 1 つ選ぶ (例: コメント欄の「前のパートから続ける」)。先頭は「(なし)」。
+      // 一覧は非同期で足す。保存値は一覧の到着を待たずに足しておく (待つ間に空へ倒れて、
+      // ほかのパラメータ編集の保存で「なし」に化けるのを防ぐ)。
+      input = document.createElement("select");
+      const none = document.createElement("option");
+      none.value = "";
+      none.textContent = "(なし)";
+      input.append(none);
+      const current = String(value ?? "");
+      if (current) {
+        const opt = document.createElement("option");
+        opt.value = current;
+        opt.textContent = current;
+        input.append(opt);
+      }
+      input.value = current;
+      label.append(input);
+      _fillVizProjectOptions(input, current);
     } else if (type === "font_weight") {
       // 中身は family が決まってから container 側で再構築する。初期は全 weight。
       input = document.createElement("select");
@@ -520,6 +710,7 @@ function renderSceneVisualizerParams(plugins, viz) {
     }
     input.dataset.paramKey = spec.key;
     input.dataset.paramType = type;
+    if (spec.showWhen) label.dataset.showWhen = JSON.stringify(spec.showWhen);
     if (spec.hint) {
       const hint = document.createElement("span");
       hint.className = "asset-hint";
@@ -538,11 +729,100 @@ function renderSceneVisualizerParams(plugins, viz) {
     }
     container.append(label);
   }
+  // showWhen: {paramKey: [値...]} を満たすときだけ見せる (例: 見出しはチャット欄型だけ)。
+  _applyVizParamShowWhen(container);
+  if (!container.dataset.showWhenBound) {
+    container.dataset.showWhenBound = "1";
+    container.addEventListener("change", () => _applyVizParamShowWhen(container));
+  }
   // 全 param 描画後、現在の family 値で weight セレクタを絞り込む。
   const fontSel = container.querySelector('select[data-param-type="font"]');
   const familyId = fontSel ? fontSel.value : "";
   for (const wsel of container.querySelectorAll('select[data-param-type="font_weight"]')) {
     _fillVizFontWeightSelect(wsel, familyId, wsel.value);
+  }
+}
+
+// 複数行テキスト。spec.snippets があれば挿入ボタン、spec.help があれば書き方の一覧を添える。
+function buildVizTextareaEditor(spec, value) {
+  const wrap = document.createElement("div");
+  wrap.className = "viz-textarea-editor";
+  const textarea = document.createElement("textarea");
+  textarea.rows = Number(spec.rows) || 6;
+  textarea.spellcheck = false;
+  textarea.value = String(value ?? "");
+  textarea.dataset.paramKey = spec.key;
+  textarea.dataset.paramType = "textarea";
+  textarea.setAttribute("aria-label", spec.label || spec.key);
+
+  const snippets = Array.isArray(spec.snippets) ? spec.snippets : [];
+  if (snippets.length) {
+    const bar = document.createElement("div");
+    bar.className = "viz-textarea-snippets";
+    for (const snippet of snippets) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "compact-action-button";
+      button.textContent = snippet.label;
+      button.title = `${snippet.text} を次の行に入れる`;
+      button.addEventListener("click", () => {
+        // カーソルのある行の次に 1 行として入れる (空行の上ならその行に入れる)。
+        const text = textarea.value;
+        const lineStart = text.lastIndexOf("\n", textarea.selectionStart - 1) + 1;
+        const nl = text.indexOf("\n", textarea.selectionStart);
+        const lineEnd = nl < 0 ? text.length : nl;
+        const onBlank = !text.slice(lineStart, lineEnd).trim();
+        const from = onBlank ? lineStart : lineEnd;
+        const insert = `${onBlank ? "" : "\n"}${snippet.text}`;
+        textarea.setRangeText(insert, from, lineEnd, "end");
+        textarea.focus();
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      bar.append(button);
+    }
+    wrap.append(bar);
+  }
+  wrap.append(textarea);
+
+  const help = Array.isArray(spec.help) ? spec.help : [];
+  if (help.length) {
+    const details = document.createElement("details");
+    details.className = "viz-textarea-help";
+    const summary = document.createElement("summary");
+    summary.textContent = "書き方";
+    const dl = document.createElement("dl");
+    for (const [code, text] of help) {
+      const dt = document.createElement("dt");
+      const codeEl = document.createElement("code");
+      codeEl.textContent = code;
+      dt.append(codeEl);
+      const dd = document.createElement("dd");
+      dd.textContent = text;
+      dl.append(dt, dd);
+    }
+    details.append(summary, dl);
+    wrap.append(details);
+  }
+  return wrap;
+}
+
+function _applyVizParamShowWhen(container) {
+  for (const node of container.querySelectorAll("[data-show-when]")) {
+    let cond = null;
+    try {
+      cond = JSON.parse(node.dataset.showWhen || "null");
+    } catch {
+      cond = null;
+    }
+    if (!cond || typeof cond !== "object") continue;
+    let visible = true;
+    for (const [key, allowed] of Object.entries(cond)) {
+      const ctrl = container.querySelector(`[data-param-key="${CSS.escape(key)}"]`);
+      const current = ctrl ? String(ctrl.value) : "";
+      const list = Array.isArray(allowed) ? allowed.map(String) : [String(allowed)];
+      if (!list.includes(current)) visible = false;
+    }
+    node.hidden = !visible;
   }
 }
 
@@ -577,6 +857,40 @@ async function _fillVizMidiFileOptions(selectEl, current, fixedValues = []) {
   if (current && !listed.has(current) && !fixedValues.includes(current)) {
     const opt = Array.from(selectEl.options).find((o) => o.value === current);
     if (opt) opt.textContent = `${current.split("/").pop() || current}（見つかりません）`;
+  }
+}
+
+async function _fillVizProjectOptions(selectEl, current) {
+  const selfId = String(state.loadedProjectId || state.activeProjectId || "").normalize("NFC");
+  let projects = [];
+  try {
+    const r = await fetch("/api/projects");
+    const data = r.ok ? await r.json() : {};
+    projects = Array.isArray(data?.projects) ? data.projects : [];
+  } catch {
+    projects = [];
+  }
+  const listed = new Set();
+  // 名前順。自分自身は選べない。
+  projects
+    .filter((proj) => proj?.id && String(proj.id).normalize("NFC") !== selfId)
+    .sort((a, b) => String(a.title || a.id).localeCompare(String(b.title || b.id), "ja"))
+    .forEach((proj) => {
+      const id = String(proj.id);
+      listed.add(id.normalize("NFC"));
+      let opt = Array.from(selectEl.options).find((o) => o.value.normalize("NFC") === id.normalize("NFC"));
+      if (!opt) {
+        opt = document.createElement("option");
+        opt.value = id;
+        selectEl.append(opt);
+      }
+      const title = String(proj.title || id);
+      opt.textContent = title === id ? title : `${title} (${id})`;
+    });
+  // 保存値のプロジェクトが一覧に無い (削除・保管場所が外れている) ときはそう表示する。
+  if (current && !listed.has(current.normalize("NFC"))) {
+    const opt = Array.from(selectEl.options).find((o) => o.value === current);
+    if (opt) opt.textContent = `${current}（見つかりません）`;
   }
 }
 
@@ -624,8 +938,14 @@ function readVisualizerParamsFromControls() {
   for (const el of container.querySelectorAll("[data-param-key]")) {
     const key = el.dataset.paramKey;
     const type = el.dataset.paramType;
-    if (type === "color" || type === "select" || type === "font" || type === "font_weight" || type === "midi_file") {
+    if (type === "color" || type === "select" || type === "font" || type === "font_weight" || type === "midi_file" || type === "project" || type === "text" || type === "textarea") {
       out[key] = el.value;
+    } else if (type === "comment_feed") {
+      try {
+        out[key] = JSON.parse(el.value || "null");
+      } catch {
+        out[key] = null;
+      }
     } else {
       const n = Number(el.value);
       out[key] = Number.isFinite(n) ? n : 0;
@@ -697,17 +1017,41 @@ export function applySceneFieldsFromDialog() {
     target: elements.sceneBpmBobTarget?.value === "stretch" ? "stretch" : "position",
   };
   // F5a: ビジュアライザ設定の書き戻し
-  if (!scene.visualizer || typeof scene.visualizer !== "object") scene.visualizer = {};
-  scene.visualizer.enabled = !!elements.sceneVisualizerEnabled?.checked;
-  scene.visualizer.pluginKey = String(elements.sceneVisualizerPlugin?.value || "");
-  scene.visualizer.audioTrackId = String(elements.sceneVisualizerAudio?.value || "");
-  const layerVal = String(elements.sceneVisualizerLayer?.value || "above_bg");
-  scene.visualizer.layer = ["below_bg", "above_bg", "above_chars", "above_fg"].includes(layerVal) ? layerVal : "above_bg";
-  scene.visualizer.params = readVisualizerParamsFromControls();
+  // フォームに値が入っている 1 枚だけに書く (まだ埋まっていなければ触らない)。
+  const vizLayer = vizFormLayer;
+  if (vizLayer && vizLayer === selectedVizLayer()) {
+    vizLayer.enabled = !!elements.sceneVisualizerEnabled?.checked;
+    vizLayer.pluginKey = String(elements.sceneVisualizerPlugin?.value || "");
+    vizLayer.audioTrackId = String(elements.sceneVisualizerAudio?.value || "");
+    const layerVal = String(elements.sceneVisualizerLayer?.value || "above_bg");
+    vizLayer.layer = ["below_bg", "above_bg", "above_chars", "above_fg"].includes(layerVal) ? layerVal : "above_bg";
+    vizLayer.params = readVisualizerParamsFromControls();
+  }
+  enforceBgmScope();
+}
+
+// 「表示」「重なり位置」を変えたとき、一覧の表示も合わせる。
+export function refreshSceneVisualizerLayerList() {
+  loadVisualizerPlugins().then(renderVizLayerList);
+}
+
+// プラグインを切り替えた直後に呼ぶ。コメント欄・エンドロールはキャラより上が普通なので、重ね位置が
+// 既定 (背景の上) のままなら前景の上へ寄せる (ユーザーが選び直した値は触らない)。
+export function onSceneVisualizerPluginChanged() {
+  const viz = selectedVizLayer();
+  if (!viz) return;
+  // 前のプラグインの値は持ち越さない (speed / fontSize など、同名でも単位や範囲が違う)。
+  viz.params = {};
+  if (["comment_feed", "endroll"].includes(viz.pluginKey) && (!viz.layer || viz.layer === "above_bg")) {
+    viz.layer = "above_fg";
+  }
 }
 
 export function commitSceneFromDialog() {
   applySceneFieldsFromDialog();
+  // ダイアログ内の編集 (ビジュアライザのコメント登録など) を 1 エントリで履歴に積む。
+  // 変化が無ければ recordHistory 側の同一判定で積まれない。
+  recordHistory();
   deps.scheduleScenarioSave();
   renderPreview();
   // bpm／videoTrack 等はタイムラインの長さ・拍ガイドに直結するので再描画。
@@ -815,7 +1159,8 @@ export function renderSceneBgmList() {
     fadeInInput.step = "0.1";
     fadeInInput.value = Number(track.fadeInSec ?? 0);
     const fadeInLabel = document.createElement("label");
-    fadeInLabel.append("フェードイン", fadeInInput);
+    fadeInLabel.append("フェードイン (秒)", fadeInInput);
+    fadeInInput.title = "シーン (プロジェクト通しならプロジェクト) の頭で、この秒数をかけて音を大きくする";
     fadeInInput.addEventListener("change", () => {
       track.fadeInSec = Math.max(0, Number(fadeInInput.value) || 0);
       deps.scheduleScenarioSave();
@@ -829,7 +1174,8 @@ export function renderSceneBgmList() {
     fadeOutInput.step = "0.1";
     fadeOutInput.value = Number(track.fadeOutSec ?? 0);
     const fadeOutLabel = document.createElement("label");
-    fadeOutLabel.append("フェードアウト", fadeOutInput);
+    fadeOutLabel.append("フェードアウト (秒)", fadeOutInput);
+    fadeOutInput.title = "シーン (プロジェクト通しならプロジェクト) の終わりに向けて、この秒数をかけて音を消す";
     fadeOutInput.addEventListener("change", () => {
       track.fadeOutSec = Math.max(0, Number(fadeOutInput.value) || 0);
       deps.scheduleScenarioSave();

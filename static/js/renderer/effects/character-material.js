@@ -10,6 +10,8 @@
 //   final_rgb    = src_rgb * (1 - opacity + opacity * filter_color)
 // アルファは変更しない。
 //
+// 光の登場・退場 (uLt*) は色フィルタの後に掛ける (発光中は色フィルタも見えない)。
+//
 // 色フィルタが無効 (enabled=false / opacity<=0) のときは uOpacity=0 で
 // no-op となる (= MeshBasicMaterial と同じ表示)。
 //
@@ -21,6 +23,12 @@
 // =============================================================================
 import * as THREE from "three";
 import { CHAR_DEFORM_GLSL, createDeformUniforms } from "./char-deform.js";
+import {
+  LT_ORDER_GLSL,
+  LT_BODY_UNIFORMS_GLSL,
+  LT_BODY_APPLY_GLSL,
+  createLightBodyUniforms,
+} from "./light-transition.js";
 
 const VERT_SHADER = /* glsl */ `
   varying vec2 vUv;
@@ -59,7 +67,10 @@ const FRAG_SHADER = /* glsl */ `
   uniform float uFilterOpacity; // 0..1
   uniform vec4 uClipRect;       // x, y, w, h (world coords)。w<=0 or h<=0 なら no-clip
   uniform float uAlphaMul;     // 0..1。motion "move" の透明度補間で alpha を一括減衰
+  // 光の登場・退場 (light-transition.js)。uLtOn=0 なら素通し。
+  ${LT_BODY_UNIFORMS_GLSL}
   varying vec2 vUv;
+  ${LT_ORDER_GLSL}
   varying vec2 vWorldXY;
   void main() {
     if (uClipRect.z > 0.0 && uClipRect.w > 0.0) {
@@ -72,7 +83,9 @@ const FRAG_SHADER = /* glsl */ `
     }
     vec4 c = texture2D(uMap, vUv);
     vec3 mixed = mix(vec3(1.0), uFilterColor, uFilterOpacity);
-    gl_FragColor = vec4(c.rgb * mixed, c.a * uAlphaMul);
+    vec3 outRgb = c.rgb * mixed;
+    ${LT_BODY_APPLY_GLSL}
+    gl_FragColor = vec4(outRgb, c.a * uAlphaMul);
     #include <colorspace_fragment>
   }
 `;
@@ -94,6 +107,7 @@ export function createCharacterMaterial(texture, colorFilter) {
       // 通常は 1.0 で固定、scene-builder の per-frame update で書き換える。
       uAlphaMul: { value: 1.0 },
       ...createDeformUniforms(),
+      ...createLightBodyUniforms(),
     },
     vertexShader: VERT_SHADER,
     fragmentShader: FRAG_SHADER,

@@ -148,6 +148,7 @@ async function fetchSceneBundle(cut, projectId = "") {
     cutId: cut.id,
     duration: (cut.durationFrame || 0) / 24,
     audio: cut.audio,
+    coSpeakers: Array.isArray(cut.coSpeakers) ? cut.coSpeakers : [],
   };
   const url = projectId
     ? `/api/projects/${encodeURIComponent(projectId)}/v2/scene-bundle`
@@ -463,7 +464,11 @@ async function runBench() {
     layerData.visualizer = null;
   } else if (vizMode === "frozen" && layerData.visualizer) {
     // 1e9 sec = idx は常に floor(elapsed / 1e9) = 0 になる
-    layerData.visualizer = { ...layerData.visualizer, frameDurationSec: 1e9 };
+    layerData.visualizer = {
+      ...layerData.visualizer,
+      frameDurationSec: 1e9,
+      stack: (layerData.visualizer.stack || []).map((v) => ({ ...v, frameDurationSec: 1e9 })),
+    };
   }
   const tBuild0 = performance.now();
   const sceneInstance = await buildSceneFromLayerData(layerData, null);

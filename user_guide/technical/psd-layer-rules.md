@@ -177,6 +177,16 @@ hairstylePresets:
 - `expressionPresets` / `hairstylePresets` 内のレイヤー参照は **環境固有 ID ではなくレイヤー名** (= `character_manifest.json` の各エントリの `name` フィールド) で記述します。配布した YAML を別環境で取り込んでも layer 名一致で flags / preset を復元できます。
 - `removeWhite` / `voice` / `color` は character_manifest.json の `defaults` / メタを反映します。空でも常に書き出します（透過ミラー）。
 - `deform` (体の変形 = 伸縮範囲・揺れピン) は設定があるときだけ書き出します。PSD を取り込み直しても、この YAML から復元されます ([キャラクター定義の変形](scenario-format.md#character-deform))。
+- `headRig` (頭部リグ、アドバンスド) は設定があるときだけ書き出します。`head` は頭の土台にするレイヤーの combination (取り込みダイアログの **頭部リグの頭に登録** で書けます)、`params` は頭の範囲・支点・形・動きの値です。ベースには首から下だけを登録してください ([頭を動かす](../tutorials/head-rig.md))。
+
+    ```yaml
+    headRig:
+      enabled: true
+      head: "!頭/顔,!頭/耳"
+      frontRole: body        # 前面レイヤー: body = 体と一緒 (動かさない) / head = 頭と一緒に動く
+      params:                # 省略した座標は取り込み時に推定
+        tilt: -8.7
+    ```
 - 旧名 `.import.yaml` は read 経路で fallback 参照されます (write は新名のみ)。手動移行は不要です。
 
 ### PSD 内 `import_manifest.yml` テキストレイヤー (1 枚 PSD 配布用)

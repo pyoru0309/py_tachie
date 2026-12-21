@@ -13,6 +13,7 @@ from .assets import (
     valid_manifest_items,
 )
 from .character_deform import normalize_character_deform
+from .character_head_rig import normalize_head_rig
 from .config import default_config
 from .paths import ASSETS_DIR, DEFAULT_PROJECT_ID
 from .utils import (
@@ -303,6 +304,8 @@ def character_definition_from_asset_manifest(
         "color": color,
         # キャラ変形の場所 (伸縮範囲 / 揺れピン)。scene-bundle がキャラごとに載せる。
         "deform": normalize_character_deform(character_manifest.get("deform")),
+        # 頭部リグ (アドバンスド、app/character_head_rig.py)。scene-bundle がキャラごとに載せる。
+        "headRig": normalize_head_rig(character_manifest.get("headRig")),
         "backHairs": items("backHairs"),
         "bases": bases,
         "cheeks": items("cheeks"),

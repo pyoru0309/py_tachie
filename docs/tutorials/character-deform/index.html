@@ -16,7 +16,7 @@
         <link rel="prev" href="../singing-lipsync/">
       
       
-        <link rel="next" href="../export-video/">
+        <link rel="next" href="../head-rig/">
       
       
         
@@ -246,6 +246,8 @@
   
     
     
+      
+        
       
         
       
@@ -626,6 +628,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#hair-only" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        髪だけを揺らす
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#_9" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -678,6 +691,34 @@
   
 </nav>
       
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../head-rig/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    頭を動かす（頭部リグ・アドバンスド）
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -1320,6 +1361,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#hair-only" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        髪だけを揺らす
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#_9" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1542,7 +1594,7 @@
 </div>
 <h2 id="sway-pins">2. 揺れピン<a class="headerlink" href="#sway-pins" title="Permanent link">&para;</a></h2>
 <h3 id="_7">ピンを置く<a class="headerlink" href="#_7" title="Permanent link">&para;</a></h3>
-<p>編集画面で <strong>揺れピン</strong> を選び、<strong>クリックで追加するピン</strong> で種類を選んでから、絵の上をクリックします。</p>
+<p>編集画面で <strong>揺れピン</strong> を選び、<strong>追加するピン</strong> で種類を選んでから、絵の上をクリックします。</p>
 <table>
 <thead>
 <tr>
@@ -1571,8 +1623,9 @@
 <li>1 キャラにつき 16 本まで置けます。</li>
 </ul>
 <div class="admonition warning">
-<p class="admonition-title">円にかかった所はすべて動きます</p>
-<p>揺れピンは「髪」だけを選んで動かすのではなく、<strong>円の中の絵</strong> をまとめて動かします。髪と腕や胴体が同じ円にかかると、腕や胴体も揺れます。揺れてほしくない所（顔・腕・胴体など）には <strong>固定ピン</strong> を置いて押さえてください。</p>
+<p class="admonition-title">「全体」のピンは円にかかった所がすべて動きます</p>
+<p>効かせる所が <strong>全体</strong>（既定）のピンは、<strong>円の中の絵</strong> をまとめて動かします。髪と腕や胴体が同じ円にかかると、腕や胴体も揺れます。揺れてほしくない所（顔・腕・胴体など）には <strong>固定ピン</strong> を置いて押さえてください。
+髪のレイヤーが分かれているキャラなら、効かせる所を <strong>髪</strong> にすると、顔や体を動かさずに髪だけを揺らせます（<a href="#hair-only">髪だけを揺らす</a>）。</p>
 </div>
 <h3 id="_8">ピンの設定<a class="headerlink" href="#_8" title="Permanent link">&para;</a></h3>
 <p>ピンを選ぶと、横の <strong>選択中のピン</strong> 欄で値を変えられます。</p>
@@ -1593,6 +1646,14 @@
 <td>影響する円の半径（絵の高さに対する %）</td>
 </tr>
 <tr>
+<td>効かせる所</td>
+<td>全体 / 髪（前髪・後ろ髪）/ 前髪だけ / 後ろ髪だけ（<a href="#hair-only">髪だけを揺らす</a>）</td>
+</tr>
+<tr>
+<td>揺れ方</td>
+<td>往復（左右に行き来する）/ 風になびく（向きの側へ流れたまま、はためく）</td>
+</tr>
+<tr>
 <td>振れ幅 (%)</td>
 <td>揺れる幅（円の半径に対する %）。大きすぎると絵が崩れるので 40% まで</td>
 </tr>
@@ -1610,7 +1671,53 @@
 </tr>
 </tbody>
 </table>
-<p>固定ピンは位置と大きさだけを使います。</p>
+<p>固定ピンは位置・大きさ・効かせる所だけを使います。</p>
+<h3 id="hair-only">髪だけを揺らす<a class="headerlink" href="#hair-only" title="Permanent link">&para;</a></h3>
+<p>前髪・後ろ髪が別のレイヤーになっているキャラは、ピンの <strong>効かせる所</strong> を髪にすると、<strong>髪のレイヤーだけ</strong> が揺れます。円が顔や体にかかっていても、顔や体は動きません。前髪だけを風になびかせる、といった動きが作れます。</p>
+<ol>
+<li><strong>追加するピン</strong> の横の <strong>効かせる所</strong> で「前髪だけ」などを選んでから、髪の上をクリックしてピンを置きます（置いたあとに <strong>選択中のピン</strong> 欄で変えても構いません）。</li>
+<li>前髪を風になびかせるなら、<strong>揺れ方</strong> を <strong>風になびく</strong> にして、<strong>向き</strong> を風下へ向けます（0° で画面の右、180° で左）。矢印は流れる向きの片矢印になります。</li>
+<li>髪の根元（つむじ・分け目）には、効かせる所を <strong>髪</strong> にした固定ピンを置くと、根元が動かず毛先だけがなびきます。</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>効かせる所</th>
+<th>動く板</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>全体</td>
+<td>キャラの絵全体（これまでどおり）</td>
+</tr>
+<tr>
+<td>髪（前髪・後ろ髪）</td>
+<td>前髪と後ろ髪</td>
+</tr>
+<tr>
+<td>前髪だけ</td>
+<td>前髪</td>
+</tr>
+<tr>
+<td>後ろ髪だけ</td>
+<td>後ろ髪</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>編集画面の <strong>試しに動かす</strong> でも、髪のピンは髪だけを動かします。</li>
+<li>固定ピンも効かせる所に従います。「全体」の固定ピンは髪の揺れも押さえ、「髪」の固定ピンは顔や体には効きません。</li>
+<li><a href="../head-rig/">頭部リグ</a> と一緒に使うと、頭の動きに乗ったうえで髪が揺れます。</li>
+</ul>
+<div class="admonition warning">
+<p class="admonition-title">ベースに髪が描き込まれていないこと</p>
+<p>髪だけを動かすと、髪の下にある絵が見えます。ベース（体・顔）のおでこや髪の後ろが描かれていないと、すき間が空いて見えます。また、ベースに前髪が描き込まれていると、元の前髪が残って二重に見えます。髪だけを揺らすのは、<strong>髪が別のレイヤーに分かれていて、ベースに髪が無い</strong> キャラ向けです。</p>
+</div>
+<div class="admonition note">
+<p class="admonition-title">光彩・影・オーラの輪郭</p>
+<p>光彩・ドロップシャドウ・オーラの輪郭は、髪だけの揺れには追従しません（全体のピンの揺れには追従します）。</p>
+</div>
 <h3 id="_9">まとめて変える<a class="headerlink" href="#_9" title="Permanent link">&para;</a></h3>
 <p>複数のピンを選ぶと、欄で変えた値が <strong>選択中のピンすべて</strong> に入ります。</p>
 <ul>
@@ -1630,7 +1737,8 @@
 <ul>
 <li><strong>伸び縮みしない</strong> — 揺らし方が「範囲を伸び縮みさせる」になっているか、振幅が 0 より大きいか、BPM が取れているか（手入力で 0 になっていないか）を確認してください。</li>
 <li><strong>顔まで伸びる</strong> — 伸縮範囲の <strong>上端（首）を指定する</strong> をオンにして、首のあたりに置いてください。</li>
-<li><strong>腕や体まで揺れる</strong> — 揺れピンの円が腕や体にかかっています。ピンを小さくするか、揺れてほしくない所に固定ピンを置いてください。</li>
+<li><strong>腕や体まで揺れる</strong> — 揺れピンの円が腕や体にかかっています。ピンを小さくするか、揺れてほしくない所に固定ピンを置いてください。髪のレイヤーが分かれているなら、効かせる所を <strong>髪</strong> にしてください。</li>
+<li><strong>髪だけ揺らすと、すき間や二重の髪が見える</strong> — ベースに髪の下の絵が無いか、ベースに髪が描き込まれています。<a href="#hair-only">髪だけを揺らす</a> の注意を参照してください。</li>
 <li><strong>揺れが大きすぎて絵が崩れる</strong> — 振れ幅を下げるか、カットの揺れの強さを下げてください。</li>
 <li><strong>キャラ詳細で変えたのにプレビューが変わらない</strong> — キャラ詳細の <strong>保存</strong> を押したか確認してください。編集画面の「反映して閉じる」だけでは保存されません。</li>
 </ul>
@@ -1684,13 +1792,13 @@
         
         
           
-          <a href="../export-video/" class="md-footer__link md-footer__link--next" aria-label="次: PNG &#x2f; 動画 &#x2f; 字幕を書き出す">
+          <a href="../head-rig/" class="md-footer__link md-footer__link--next" aria-label="次: 頭を動かす（頭部リグ・アドバンスド）">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 次
               </span>
               <div class="md-ellipsis">
-                PNG / 動画 / 字幕を書き出す
+                頭を動かす（頭部リグ・アドバンスド）
               </div>
             </div>
             <div class="md-footer__button md-icon">

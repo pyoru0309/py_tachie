@@ -380,6 +380,7 @@ async function fetchSceneBundle(cut, projectId = "", sceneItems = null) {
     cutId: cut.id,
     duration: (cut.durationFrame || 0) / PROJECT_FPS,
     audio: cut.audio,
+    coSpeakers: Array.isArray(cut.coSpeakers) ? cut.coSpeakers : [],
   };
   const sceneBundleUrl = projectId
     ? `/api/projects/${encodeURIComponent(projectId)}/v2/scene-bundle`
@@ -513,7 +514,8 @@ function _computeExportSceneState(rd, f, { withLipSync = true } = {}) {
   // 出し入れのなめらかさ (fadeSec) は scene-builder がフレーム順に追従させる。
   const effectVoicedByChar = {};
   for (const ch of rd.layerData.characters || []) {
-    if (ch?.id && [ch.aura, ch.lightning, ch.streaks].some((fx) => fx?.enabled && fx.when === "speaking")) effectVoicedByChar[ch.id] = voicedAtLocal(ch.id, localElapsedSec);
+    // 頭部リグのキャラも、しゃべり出しのうなずきに使う。
+    if (ch?.id && (ch.headRig || [ch.aura, ch.lightning, ch.streaks].some((fx) => fx?.enabled && fx.when === "speaking"))) effectVoicedByChar[ch.id] = voicedAtLocal(ch.id, localElapsedSec);
   }
   return {
     eyeKey: "open",

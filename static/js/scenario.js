@@ -5,6 +5,7 @@
 
 import { state } from "./state.js";
 import { PROJECT_FPS } from "./timecode.js";
+import { visualizerUsesBgm } from "./visualizer-layers.js";
 
 // ユーザー通知。toast.js は elements.js (= DOM) を引くのでここでは直接 import
 // せず、app.js から注入する (このモジュールを DOM 無しでテストできるように)。
@@ -191,16 +192,25 @@ export function defaultBedScope() {
 }
 
 // scenario.bedScope を読む (欠損キーは "scene")。
-// 制約: ビジュアライザは audioTrackId で BGM を指すので、viz がプロジェクト通しの
-// ときは BGM もプロジェクト通しに倒す (サーバ側 _normalize_bed_scope と同じ規則)。
+// 制約: プロジェクト通しのビジュアライザが BGM を音源にしている (audioTrackId) ときは
+// BGM もプロジェクト通しに倒す (サーバ側 _normalize_bed_scope と同じ規則)。音源なしの
+// もの (コメント欄など) しか無ければ、BGM はシーンごとのままでよい。
 export function bedScope(scenario = state.scenario) {
   const raw = (scenario && typeof scenario.bedScope === "object") ? scenario.bedScope : {};
   const out = {};
   for (const key of BED_SCOPE_KEYS) {
     out[key] = raw[key] === "project" ? "project" : "scene";
   }
-  if (out.visualizer === "project") out.bgm = "project";
+  if (out.visualizer === "project" && visualizerUsesBgm(scenario?.projectSettings?.visualizer)) {
+    out.bgm = "project";
+  }
   return out;
+}
+
+// BGM が、プロジェクト通しのビジュアライザの音源になっていて「シーンごと」にできないか。
+export function isBgmScopeLocked(scenario = state.scenario) {
+  return bedScope(scenario).visualizer === "project"
+    && visualizerUsesBgm(scenario?.projectSettings?.visualizer);
 }
 
 // 指定項目が「プロジェクト通し」かどうか。
@@ -370,6 +380,20 @@ function resolveCutSceneIds(cuts, scenes) {
 
 // 各シーンの [開始フレーム, 終了フレーム) とカット範囲を返す。
 // カットは順序どおりに並び、シーンをまたいで交互になることはない (不変条件)。
+/**
+ * プロジェクト全体の長さ (秒)。書き出し動画と同じく、最後のシーンはテロップのはみ出し分まで含める
+ * (app/v2_export.py の project_total_sec と同じ数え方)。
+ */
+export function projectLengthSec(scenario = state.scenario) {
+  const spans = sceneSpans(scenario);
+  if (spans.length === 0) return 0;
+  const endFrame = Math.max(
+    spans[spans.length - 1].endFrame,
+    ...(scenario?.telops || []).map((t) => telopStartFrame(t) + telopDurationFrame(t)),
+  );
+  return endFrame / PROJECT_FPS;
+}
+
 export function sceneSpans(scenario = state.scenario) {
   const scenes = Array.isArray(scenario?.scenes) ? scenario.scenes : [];
   const cuts = Array.isArray(scenario?.cuts) ? scenario.cuts : [];

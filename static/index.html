@@ -658,6 +658,38 @@
               </label>
             </div>
             <p class="asset-hint">キャラ詳細の「揺れピン」で決めた場所（髪・衣装など）を揺らします。100% でキャラ詳細どおり、0% で止まります。揺れピンの無いキャラには効きません。揺れはシーン全体で連続します。</p>
+            <h3 class="motion-subhead">頭の動き（頭部リグ）</h3>
+            <div class="inline-fields">
+              <label>
+                待機中の見渡し・ゆれ (%)
+                <input id="characterHeadIdleInput" type="number" min="0" max="200" step="10" value="100" title="待機中に視線を移して首を動かす・首をかしげる・体がゆれる強さ。0% で止まります" />
+              </label>
+              <label>
+                しゃべるときのうなずき (%)
+                <input id="characterHeadTalkInput" type="number" min="0" max="200" step="10" value="100" title="声が出始めたときの小さなうなずきと、句ごとに顔を振る強さ" />
+              </label>
+            </div>
+            <div class="inline-fields">
+              <label>
+                顔の向き 左右 (°)
+                <input id="characterHeadYawInput" type="number" min="-45" max="45" step="1" value="0" title="+ で画面の右を向きます" />
+              </label>
+              <label>
+                顔の向き 上下 (°)
+                <input id="characterHeadPitchInput" type="number" min="-45" max="45" step="1" value="0" title="+ で上を向きます" />
+              </label>
+            </div>
+            <div class="inline-fields">
+              <label>
+                首の傾き (°)
+                <input id="characterHeadRollInput" type="number" min="-45" max="45" step="1" value="0" title="+ で頭が画面の右へ傾きます (時計回り)" />
+              </label>
+              <label>
+                体の傾き (°)
+                <input id="characterHeadBodyInput" type="number" min="-15" max="15" step="0.5" value="0" title="腰から上を傾けます。+ で時計回り" />
+              </label>
+            </div>
+            <p class="asset-hint">キャラ詳細の「頭部リグ」を設定したキャラだけに効くアドバンスド機能です（頭と首から下を分けた PSD が必要）。頭だけを首の支点で回し、待機中は辺りを見渡し、しゃべり出しで小さくうなずきます。向きと傾きはこのカットでの基本の姿勢で、見渡しやうなずきはそれに足されます。動きはシーン全体で連続し、書き出しでも同じになります。</p>
             <h3 class="motion-subhead">オーラ</h3>
             <label class="checkbox-row">
               <input id="characterAuraEnabledInput" type="checkbox" />
@@ -944,6 +976,146 @@
               </label>
             </div>
             <p class="asset-hint">キャラの体の周りから、細長い光の筋が上へ噴き上がります（気が立ちのぼる表現）。オーラと組み合わせると効果的です。</p>
+            <h3 class="motion-subhead">光の登場・退場</h3>
+            <label class="checkbox-row">
+              <input id="characterLtInEnabledInput" type="checkbox" />
+              <span>登場（光の粒で集まる）</span>
+            </label>
+            <div class="inline-fields">
+              <label>
+                開始 (秒)
+                <input id="characterLtInStartInput" type="number" min="0" max="60" step="0.1" value="0" title="カットの頭から登場を始めるまでの時間。それまではキャラが見えません" />
+              </label>
+              <label>
+                集まる (秒)
+                <input id="characterLtInGatherInput" type="number" min="0.1" max="10" step="0.1" value="1.2" />
+              </label>
+              <label>
+                光ったまま (秒)
+                <input id="characterLtInHoldInput" type="number" min="0" max="10" step="0.1" value="0.3" />
+              </label>
+              <label>
+                色が戻る (秒)
+                <input id="characterLtInRevealInput" type="number" min="0" max="10" step="0.1" value="0.5" />
+              </label>
+            </div>
+            <label class="checkbox-row">
+              <input id="characterLtOutEnabledInput" type="checkbox" />
+              <span>退場（光の粒で飛び散る）</span>
+            </label>
+            <div class="inline-fields">
+              <label>
+                光る (秒)
+                <input id="characterLtOutGlowInput" type="number" min="0" max="10" step="0.1" value="0.4" />
+              </label>
+              <label>
+                散る (秒)
+                <input id="characterLtOutScatterInput" type="number" min="0.1" max="10" step="0.1" value="1.2" />
+              </label>
+              <label>
+                終わりの余白 (秒)
+                <input id="characterLtOutEndMarginInput" type="number" min="0" max="60" step="0.1" value="0" title="散り終わってからカットが終わるまでの時間。その間はキャラが見えません。退場はカットの終わりから逆算するので、カットの長さを変えても終わりに付いてきます" />
+              </label>
+            </div>
+            <p id="characterLtOverlapWarning" class="asset-warning" hidden>カットが短く、登場と退場の時間が重なっています（重なったところからは退場が優先されます）。</p>
+            <div class="inline-fields">
+              <label>
+                光の登場・退場プリセット
+                <select id="characterLtPresetSelect" title="選ぶと下の設定へ流し込みます。どのキャラ・シーン・プロジェクトでも共通です"></select>
+              </label>
+              <label>
+                プリセット名
+                <input id="characterLtPresetNameInput" type="text" placeholder="光の登場・退場1" />
+              </label>
+            </div>
+            <div class="button-row">
+              <button id="characterLtPresetSaveButton" type="button" title="この欄の設定を名前付きで保存します（選択中のプリセットと同じ名前なら上書き、名前を変えると別のプリセットとして保存）">
+                <span class="msym button-icon" aria-hidden="true">bookmark_add</span>
+                <span>光の登場・退場プリセット保存</span>
+              </button>
+              <button id="characterLtPresetDeleteButton" type="button">
+                <span class="msym button-icon" aria-hidden="true">delete</span>
+                <span>削除</span>
+              </button>
+            </div>
+            <div class="inline-fields">
+              <label>
+                発光色
+                <span class="color-control">
+                  <input id="characterLtColorInput" type="color" value="#8fe3ff" />
+                  <span id="characterLtColorValue" class="color-value">#8fe3ff</span>
+                </span>
+              </label>
+              <label>
+                粒の芯の色
+                <span class="color-control">
+                  <input id="characterLtCoreInput" type="color" value="#ffffff" />
+                  <span id="characterLtCoreValue" class="color-value">#ffffff</span>
+                </span>
+              </label>
+            </div>
+            <div class="inline-fields">
+              <label>
+                明るさ
+                <input id="characterLtIntensityInput" type="number" min="0" max="3" step="0.1" value="1" />
+              </label>
+              <label>
+                外側の光
+                <input id="characterLtHaloInput" type="number" min="0" max="2" step="0.1" value="0.6" title="光っている間、体の外側にふんわり出る光の強さ (0 = 出さない)" />
+              </label>
+              <label>
+                陰影を残す (%)
+                <input id="characterLtShadeInput" type="number" min="0" max="100" step="5" value="15" title="光っている間に元の絵の明暗をどれだけ残すか (0 = 完全な単色のシルエット)" />
+              </label>
+            </div>
+            <div class="inline-fields">
+              <label>
+                粒の多さ (倍)
+                <input id="characterLtDensityInput" type="number" min="0.2" max="3" step="0.1" value="1" />
+              </label>
+              <label>
+                粒の大きさ (px)
+                <input id="characterLtParticleSizeInput" type="number" min="1" max="24" step="1" value="6" />
+              </label>
+              <label>
+                飛ぶ距離 (倍)
+                <input id="characterLtSpreadInput" type="number" min="0.1" max="3" step="0.1" value="1" title="キャラの高さに対する倍率" />
+              </label>
+            </div>
+            <div class="inline-fields">
+              <label>
+                飛ぶ向き
+                <select id="characterLtDirectionSelect">
+                  <option value="radial">体の中心から放射</option>
+                  <option value="up">上へ</option>
+                  <option value="down">下へ</option>
+                  <option value="left">左へ</option>
+                  <option value="right">右へ</option>
+                  <option value="swirl">渦を巻いて</option>
+                </select>
+              </label>
+              <label>
+                崩れる順
+                <select id="characterLtOrderSelect">
+                  <option value="random">ランダム</option>
+                  <option value="top">上から</option>
+                  <option value="bottom">下から</option>
+                  <option value="center">中心から</option>
+                  <option value="edge">外側から</option>
+                </select>
+              </label>
+              <label>
+                シード
+                <input id="characterLtSeedInput" type="number" min="0" max="9999" step="1" value="0" title="同じ設定のまま、別の散り方にしたいときに変えます" />
+              </label>
+            </div>
+            <div class="button-row">
+              <button id="characterLtPreviewButton" type="button" title="登場があればカットの頭から、退場だけなら退場の少し前から再生します">
+                <span class="msym button-icon" aria-hidden="true">play_arrow</span>
+                <span>この効果だけ再生</span>
+              </button>
+            </div>
+            <p class="asset-hint">登場・退場・変身の場面で、全身が発光色に光りながら光の粒で集まる／飛び散る効果です。光っている間は元の色は見えません。登場はカットの頭から、退場はカットの終わりから逆算して出ます。変身は、カットを分けて「前のカットで退場 → 次のカット（衣装・表情違い）で登場」にすると作れます。カットを分割すると、前半には登場だけ、後半には退場だけが残ります。</p>
           </div>
 
           <div class="panel-section">
@@ -1030,6 +1202,16 @@
               話者
               <select id="speakerCharacterSelect"></select>
             </label>
+            <div id="coSpeakersSection" class="co-speakers">
+              <div class="co-speakers-head">
+                <span>同時に話すキャラ</span>
+                <button id="addCoSpeakerButton" type="button" class="compact-action-button" title="このカットで話者と同時に声を出すキャラを足します">
+                  <span class="msym button-icon" aria-hidden="true">add</span><span>追加</span>
+                </button>
+              </div>
+              <div id="coSpeakersList" class="co-speakers-list"></div>
+              <p id="coSpeakersHint" class="asset-hint" hidden>足したキャラの声は話者の声に重ねて鳴り、それぞれの声で口パクします。セリフ枠の本文は話者のままで、話者名は「・」でつないで並びます。ディレイはそのキャラの声だけを遅らせ、マイナスにすると声の頭を詰めます（音声の途中から鳴らします）。</p>
+            </div>
             <div class="dialogue-voice-row">
               <label>
                 声
@@ -1441,11 +1623,11 @@
               </label>
               <label>
                 発話ディレイ(秒)
-                <input id="cutAudioDelayInput" type="number" min="0" max="10" step="0.1" />
+                <input id="cutAudioDelayInput" type="number" min="-10" max="10" step="0.05" title="+ で声を遅らせ、- で声の頭を詰めます (音声の途中から鳴らす)" />
               </label>
             </div>
             <p class="asset-hint scene-transition-override-note" id="cutTransitionOverriddenNote" hidden>このカットはシーンの先頭です。<strong>シーン設定の「シーン入りトランジション」が優先される</strong>ため、ここの設定は使われません。</p>
-            <p class="asset-hint">直前カットの末尾と このカットの先頭で、効果時間を半分ずつシェアしてつなぎます（境界をまたぐので両カットが動いたまま切り替わります）。先頭カットでは「ホワイトアウト＝白から」「ブラックアウト＝黒から」のフェードインになります。<br>発話ディレイは、このカットの話者音声を冒頭から指定秒だけ遅らせます（トランジション中に声が出始める不自然さを避けるのに使います）。</p>
+            <p class="asset-hint">直前カットの末尾と このカットの先頭で、効果時間を半分ずつシェアしてつなぎます（境界をまたぐので両カットが動いたまま切り替わります）。先頭カットでは「ホワイトアウト＝白から」「ブラックアウト＝黒から」のフェードインになります。<br>発話ディレイは、このカットの話者音声を冒頭から指定秒だけ遅らせます（トランジション中に声が出始める不自然さを避けるのに使います）。マイナスにすると声の頭を詰めます（音声をその秒数ぶん途中から鳴らします。冒頭の無音を飛ばすときなどに）。</p>
           </div>
 
           <div class="panel-section">
@@ -1980,9 +2162,20 @@
               <p class="asset-hint bed-scope-hint" data-bed-scope-hint="visualizer"></p>
             </div>
             <p class="asset-hint">音声と連動した装飾をシーンに重ねます。プラグインは plugins/visualizers/*.py に追加できます。動画レイヤーは常にビジュアライザーより上 (= 背景の一種として) 重なります</p>
+            <div class="viz-layer-panel">
+              <div class="viz-layer-panel-header">
+                <strong>重ねるビジュアライザ</strong>
+                <button type="button" id="sceneVisualizerAddButton" class="compact-action-button">
+                  <span class="msym button-icon" aria-hidden="true">add</span>
+                  <span>追加</span>
+                </button>
+              </div>
+              <div id="sceneVisualizerLayerList" class="viz-layer-list"></div>
+              <p class="asset-hint">上にあるものほど手前に表示されます（重なり位置が同じもの同士）。行を選ぶと、下で設定できます</p>
+            </div>
             <label class="checkbox-row">
               <input id="sceneVisualizerEnabledInput" type="checkbox" />
-              ビジュアライザを表示
+              選択中のビジュアライザを表示
             </label>
             <div class="inline-fields">
               <label>
@@ -2306,7 +2499,12 @@
                 スムージング
                 <input id="lipSmoothingInput" type="number" min="0" max="0.45" step="0.01" />
               </label>
+              <label>
+                口を閉じる感度
+                <input id="lipCloseSensitivityInput" type="number" min="0" max="1" step="0.05" title="歌唱判定 MIDI とセリフの LAB の母音口パク用。0.5 が標準" />
+              </label>
             </div>
+            <p class="asset-hint">無音判定〜スムージングは音量で口パクするときの設定です。「口を閉じる感度」は歌唱判定 MIDI とセリフの LAB（音素ラベル）で口パクするときに効きます。上げるほど短い切れ目やま行・ば行・ぱ行・「ん」でこまめに口を閉じ、下げるほど口を開けたままなめらかにつなぎます（0〜1、標準 0.5）。</p>
           </section>
           <section class="settings-group hidden" data-tab-panel="motion">
             <h3>モーション</h3>
@@ -2592,6 +2790,14 @@
               <span>変形を編集…</span>
             </button>
           </fieldset>
+          <fieldset class="character-detail-voice character-detail-deform">
+            <legend>頭部リグ（アドバンスド）</legend>
+            <p id="characterHeadRigSummary" class="character-deform-summary">未設定</p>
+            <button id="openCharacterHeadRigButton" type="button" class="ghost-button">
+              <span class="msym button-icon" aria-hidden="true">face</span>
+              <span>頭部リグを編集…</span>
+            </button>
+          </fieldset>
           <div id="characterManagerMeta" class="asset-path-display">未選択</div>
         </div>
         <div class="dialog-actions">
@@ -2683,13 +2889,22 @@
                   <p class="asset-hint">% は絵の上端からの位置です。未設定のときは足元を基準に全身が伸縮します。「試しに動かす」は範囲を確かめるための動きで、実際の揺れの大きさは体の揺れの振幅で決まります。</p>
                 </div>
                 <div class="character-deform-panel" data-deform-panel="pins" hidden>
-                  <p class="asset-hint">髪や衣装にピンを置くと、その周りがふわふわ揺れます。何も無い所をクリックで追加、ピンをドラッグで移動、選択中のピンの右端のつまみで大きさを変えます。顔や体に「固定」ピンを置くと、そこは揺れません。</p>
+                  <p class="asset-hint">髪や衣装にピンを置くと、その周りがふわふわ揺れます。何も無い所をクリックで追加、ピンをドラッグで移動、選択中のピンの右端のつまみで大きさを変えます。顔や体に「固定」ピンを置くと、そこは揺れません。「効かせる所」を髪にすると、前髪・後ろ髪のレイヤーだけが揺れ、顔や体は動きません（ベースに髪が描き込まれていない、髪が別レイヤーのキャラ向け）。</p>
                   <div class="character-deform-pin-add">
                     <label>
-                      クリックで追加するピン
-                      <select id="characterDeformPinAddKindSelect">
+                      追加するピン
+                      <select id="characterDeformPinAddKindSelect" title="絵の何も無い所をクリックすると、このピンを追加します">
                         <option value="sway">揺れピン</option>
                         <option value="fixed">固定ピン</option>
+                      </select>
+                    </label>
+                    <label>
+                      効かせる所
+                      <select id="characterDeformPinAddTargetSelect">
+                        <option value="all">全体</option>
+                        <option value="hair">髪（前髪・後ろ髪）</option>
+                        <option value="bangs">前髪だけ</option>
+                        <option value="backHair">後ろ髪だけ</option>
                       </select>
                     </label>
                     <span id="characterDeformPinCount" class="character-deform-pin-count">ピン 0 / 16</span>
@@ -2721,6 +2936,24 @@
                       <label>
                         大きさ (%)
                         <input id="characterDeformPinRadiusInput" type="number" min="1" max="60" step="0.5" title="影響する半径。絵の高さに対する %" />
+                      </label>
+                    </div>
+                    <div class="inline-fields">
+                      <label>
+                        効かせる所
+                        <select id="characterDeformPinTargetSelect" title="髪を選ぶと、そのレイヤーだけが揺れ、顔や体は動きません">
+                          <option value="all">全体</option>
+                          <option value="hair">髪（前髪・後ろ髪）</option>
+                          <option value="bangs">前髪だけ</option>
+                          <option value="backHair">後ろ髪だけ</option>
+                        </select>
+                      </label>
+                      <label>
+                        揺れ方
+                        <select id="characterDeformPinStyleSelect" title="風 = 向きの側へ流れたまま、はためく">
+                          <option value="sway">往復</option>
+                          <option value="wind">風になびく</option>
+                        </select>
                       </label>
                     </div>
                     <div class="inline-fields">
@@ -2771,6 +3004,100 @@
             <span>キャンセル</span>
           </button>
           <button id="applyCharacterDeformButton" class="primary-button" type="button">
+            <span class="msym button-icon" aria-hidden="true">check</span>
+            <span>反映して閉じる</span>
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="characterHeadRigDialog" class="settings-dialog character-deform-dialog">
+      <form method="dialog" class="settings-panel character-deform-root">
+        <div class="dialog-header">
+          <div>
+            <h2 id="characterHeadRigHeading">頭部リグ</h2>
+            <p>頭と首から下を分けた素材で、頭だけを首の支点で回します（首振り・うなずき・見渡し）。頭の土台（顔・耳・鼻など）を別の画像にし、ベースは首から下だけにしてください。「反映して閉じる」のあと、キャラ詳細の「保存」で確定します。</p>
+          </div>
+        </div>
+        <div class="character-deform-layout">
+          <div class="character-deform-view">
+            <div class="character-deform-viewbar">
+              <div class="character-deform-modes" role="group" aria-label="表示">
+                <button type="button" class="ghost-button" data-head-rig-toggle="idle" aria-pressed="true">
+                  <span class="msym button-icon" aria-hidden="true">visibility</span>
+                  <span>待機ゆれ</span>
+                </button>
+                <button type="button" class="ghost-button" data-head-rig-toggle="talk" aria-pressed="false">
+                  <span class="msym button-icon" aria-hidden="true">record_voice_over</span>
+                  <span>しゃべり模擬</span>
+                </button>
+                <button type="button" class="ghost-button" data-head-rig-toggle="guide" aria-pressed="true">
+                  <span class="msym button-icon" aria-hidden="true">adjust</span>
+                  <span>支点と範囲</span>
+                </button>
+                <button type="button" class="ghost-button" data-head-rig-toggle="depth" aria-pressed="false" title="青 = 奥 → 黄 = 前 → 赤 = いちばん前">
+                  <span class="msym button-icon" aria-hidden="true">gradient</span>
+                  <span>奥行きを色で表示</span>
+                </button>
+                <button type="button" class="ghost-button" data-head-rig-toggle="full" aria-pressed="false">
+                  <span class="msym button-icon" aria-hidden="true">accessibility_new</span>
+                  <span>全身</span>
+                </button>
+              </div>
+            </div>
+            <div id="characterHeadRigStage" class="character-deform-stage" tabindex="0">
+              <canvas id="characterHeadRigGlCanvas"></canvas>
+              <canvas id="characterHeadRigCanvas" class="character-deform-overlay"></canvas>
+            </div>
+            <p id="characterHeadRigViewHint" class="asset-hint character-deform-view-hint">点をドラッグで動かせます: 橙 = 頭の中心 / 橙の大きい点 = 首の支点 / 黄 = 鼻 / 白 = 腰の支点。橙の枠 = 頭の範囲（変形はその「なじませ幅」倍まで届きます）、黄の枠 = 平らな範囲。</p>
+          </div>
+          <aside class="character-deform-side character-head-rig-side">
+            <label class="checkbox-row">
+              <input id="characterHeadRigEnabledInput" type="checkbox" />
+              <span>頭部リグを使う</span>
+            </label>
+            <p id="characterHeadRigHeadInfo" class="asset-hint">頭の土台: 未設定</p>
+            <div class="character-deform-buttons">
+              <button id="characterHeadRigHeadFileButton" type="button" class="ghost-button" title="ベースと同じ大きさの、顔・耳・鼻など頭の部分だけの透過画像。PSD 取り込みでは「頭部リグの頭」で指定できます。選ぶとすぐ保存されます">
+                <span class="msym button-icon" aria-hidden="true">upload</span>
+                <span>頭の土台画像を選ぶ…</span>
+              </button>
+              <input id="characterHeadRigHeadFileInput" type="file" accept=".png,.webp,.avif,image/png,image/webp,image/avif" hidden />
+              <button id="characterHeadRigEstimateButton" type="button" class="ghost-button" title="頭の土台画像と開いた目の画像から、頭の範囲・首の支点・元絵のかしげを推定し直します">
+                <span class="msym button-icon" aria-hidden="true">auto_fix_high</span>
+                <span>範囲と支点を推定</span>
+              </button>
+            </div>
+            <label>
+              前面レイヤーの扱い
+              <select id="characterHeadRigFrontRoleSelect">
+                <option value="body">体（動かさない・手前の手など）</option>
+                <option value="head">頭（頭と一緒に動く・漫符など）</option>
+              </select>
+            </label>
+            <div id="characterHeadRigSliders" class="character-head-rig-sliders"></div>
+            <div class="character-deform-buttons">
+              <button id="characterHeadRigResetButton" type="button" class="ghost-button" title="形・動きのパラメータを既定に戻します (頭の範囲と支点はそのまま)">
+                <span class="msym button-icon" aria-hidden="true">restart_alt</span>
+                <span>形と動きを既定に戻す</span>
+              </button>
+              <button id="characterHeadRigCopyButton" type="button" class="ghost-button" title="パラメータを JSON でクリップボードにコピー">
+                <span class="msym button-icon" aria-hidden="true">content_copy</span>
+                <span>JSON でコピー</span>
+              </button>
+              <button id="characterHeadRigPasteButton" type="button" class="ghost-button" title="JSON ({"params": {...}} か params そのもの) を貼り付けて読み込みます">
+                <span class="msym button-icon" aria-hidden="true">content_paste</span>
+                <span>JSON を読み込む</span>
+              </button>
+            </div>
+            <p id="characterHeadRigMessage" class="asset-hint"></p>
+          </aside>
+        </div>
+        <div class="dialog-actions">
+          <button id="cancelCharacterHeadRigButton" type="button">
+            <span class="msym button-icon" aria-hidden="true">close</span>
+            <span>キャンセル</span>
+          </button>
+          <button id="applyCharacterHeadRigButton" class="primary-button" type="button">
             <span class="msym button-icon" aria-hidden="true">check</span>
             <span>反映して閉じる</span>
           </button>
@@ -3792,6 +4119,10 @@
                 <button type="button" data-psd-importer-category="base">
                   <span class="msym button-icon" aria-hidden="true">crop_original</span>
                   <span>ベースに登録</span>
+                </button>
+                <button type="button" data-psd-importer-category="head_rig" title="アドバンスド: 頭部リグ (首振り・うなずき) 用に、顔・耳など首から上の常時表示レイヤーを登録します。ベースには首から下だけを登録してください">
+                  <span class="msym button-icon" aria-hidden="true">face</span>
+                  <span>頭部リグの頭に登録</span>
                 </button>
                 <button type="button" data-psd-importer-category="back_hair">
                   <span class="msym button-icon" aria-hidden="true">content_cut</span>

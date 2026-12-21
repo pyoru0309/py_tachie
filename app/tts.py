@@ -179,8 +179,13 @@ def synthesize_voicevox(
     pitch_scale: float | None = None,
     intonation_scale: float | None = None,
     volume_scale: float | None = None,
+    query_out: dict[str, Any] | None = None,
 ) -> bytes:
-    """VOICEVOX で wav バイナリを生成して返す。"""
+    """VOICEVOX で wav バイナリを生成して返す。
+
+    query_out に dict を渡すと、合成に使った audio_query (モーラごとの時刻) を入れて返す
+    (母音口パク用の LAB を作るため、app/speech_lipsync.py voicevox_query_to_lab)。
+    """
     query_bytes = _http_post(
         base_url,
         "/audio_query",
@@ -195,6 +200,8 @@ def synthesize_voicevox(
         query["intonationScale"] = float(intonation_scale)
     if volume_scale is not None:
         query["volumeScale"] = float(volume_scale)
+    if query_out is not None:
+        query_out.update(query)
     return _http_post(
         base_url,
         "/synthesis",
@@ -624,8 +631,21 @@ def synthesize(
         style_id = int(catalog_entry["styleId"])
         narrator_label = str(catalog_entry.get("narrator") or "")
         base_url = resolve_voicevox_base_url(voicevox_base_url_value)
-        wav = synthesize_voicevox(base_url=base_url, style_id=style_id, text=text)
+        query: dict[str, Any] = {}
+        wav = synthesize_voicevox(base_url=base_url, style_id=style_id, text=text, query_out=query)
         output_path.write_bytes(wav)
+        # 音素の時刻を同じ名前の .lab に残す (セリフの母音口パク、app/speech_lipsync.py)。
+        from .speech_lipsync import lab_path_for_audio, voicevox_query_to_lab
+
+        lab_path = lab_path_for_audio(output_path)
+        try:
+            lab_text = voicevox_query_to_lab(query)
+            if lab_text:
+                lab_path.write_text(lab_text, encoding="utf-8")
+            else:
+                lab_path.unlink(missing_ok=True)
+        except (OSError, TypeError, ValueError):
+            lab_path.unlink(missing_ok=True)
         return SynthesisResult(
             audio_path=output_path,
             app=app,
@@ -652,6 +672,11 @@ def synthesize(
             output_path=output_path,
             emotion=applied_emotion,
         )
+        # voicepeak の CLI は音素ラベルを出せない (UI の書き出しなら出せる)。同じ名前の古い LAB は
+        # 別の音声のものなので消す (残すと口パクがずれる)。口パクは従来の音量で。
+        from .speech_lipsync import lab_path_for_audio
+
+        lab_path_for_audio(output_path).unlink(missing_ok=True)
         return SynthesisResult(
             audio_path=output_path,
             app=app,

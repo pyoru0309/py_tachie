@@ -51,6 +51,7 @@ projects/<project_id>/
 
 音声は `audio/` に置きます。対応拡張子は `.wav` / `.mp3` / `.m4a` / `.aac` / `.ogg` です。
 カットに音声を設定すると、口パク解析と動画書き出しの両方で利用されます。
+音声と同じ名前の **LAB (音素ラベル、`.lab`)** を一緒にアップロードすると音声の横に保存され、そのセリフは母音の口形で口パクします (アセット一覧には出ません)。アプリ内の VOICEVOX 合成では自動で作られます。音声だけをアップロードし直すと古い LAB は消えます。詳細は [セリフを あいうえお で口パクさせる](../tutorials/voice-synthesis.md#lab-lipsync)。
 シーンの BGM (`bgmTracks`) も同じ拡張子をサポートし、`volume` / `trimStartSec` / `fadeInSec` / `fadeOutSec` / `useForLipSync` / `loop` で挙動を調整します。
 
 ## 効果音

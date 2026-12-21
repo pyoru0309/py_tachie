@@ -48,6 +48,13 @@ def cache_signature(track: dict | None, params: dict) -> str:
 # 音声解析が必要な場合のみ実装する (任意)
 def gl_data_streams(params, audio, time_grid_sec, fps) -> dict[str, np.ndarray | dict]:
     ...
+
+# 任意。解析ではない「静的な付帯データ」を JS へ渡す。戻り値 (JSON 化できる dict) は
+# scene-bundle の viz.gl.static → ブラウザ側の ctx.staticData にそのまま乗る。
+# project_ctx はプロジェクトの ProjectContext (project_ctx.root がプロジェクトの実フォルダ)。
+# 例: comment_feed が、視聴者名リストで参照されたアイコン画像の {ファイル名: URL} を返す。
+def gl_static_data(params, project_ctx) -> dict:
+    ...
 ```
 
 `GL_MODULE` が宣言されていないプラグインは UI に出さずスキップされます (起動ログに `[visualizer] skipping <file>: GL_MODULE が定義されていません` が出ます)。
@@ -63,6 +70,15 @@ UI に表示するフォーム項目を宣言します。`type` は次のいず�
 | `select` | ドロップダウン | `str`、`options=[{"value", "label"}]` で選択肢を列挙 |
 | `font` | フォント family セレクタ | `str` (内部 ID、空文字 `""` でプロジェクト既定) |
 | `font_weight` | フォント太さセレクタ | `str` (内部 ID、`"regular"` / `"bold"` 等) |
+| `text` | 1 行の文字入力 | `str` |
+| `textarea` | 複数行の文字入力。`rows` = 行数、`snippets=[{"label", "text"}]` = 挿入ボタン、`help=[["書き方", "説明"], ...]` = 開閉式の一覧 (いずれも任意) | `str` |
+| `midi_file` | MIDI ファイルセレクタ (`options` の固定選択肢 + `assets/midi` の MIDI) | `str` (相対パス) |
+| `project` | プロジェクトを 1 つ選ぶセレクタ (先頭は「(なし)」、自分自身は出ない)。例: コメント欄の「前のパートから続ける」 | `str` (プロジェクト ID、空 = なし) |
+| `comment_feed` | コメント欄ビジュアライザ専用の登録エディタ (視聴者名 / コメント群 / 切り替え表) | `dict` (`{names, groups[], schedule[]}`) |
+
+どの type でも `showWhen` を付けると、他のパラメータの値が合うときだけ表示できます
+(例: `"showWhen": {"theme": ["chat_panel"]}` = `theme` が `chat_panel` のときだけ出す)。
+値は隠れていても保存されます。`hint` は入力欄の下に出る補足文です。
 
 例:
 
@@ -149,9 +165,14 @@ export async function createVisualizerLayer(ctx) {
     object3D,           // THREE.Object3D。scene にそのまま add される
     update(frameState), // 毎フレーム呼ばれる。texture.needsUpdate = true で反映
     dispose(),          // scene 切替時に呼ばれる。geom / mat / texture の解放
+    screenFixed,        // 任意。true なら画面に固定 (ケンバーンズのズーム・パンに付いて動かない)
   };
 }
 ```
+
+既定ではビジュアライザは背景・キャラと同じ「絵」の側に置かれ、カットのケンバーンズで一緒に拡大・移動します。コメント欄のような **画面 UI** は `screenFixed: true` を返すと、テロップと同じく画面に固定されます。
+
+1 つのシーンに複数のビジュアライザを重ねられるため、同じプラグインが同時に何枚も作られることがあります。状態はモジュール変数ではなく `createVisualizerLayer` の中に持ってください。`renderOrder` は scene-builder が生成時に `object3D` 以下の全メッシュへ上書きします。**後から足したメッシュには当たらない** ので、必要な分は最初に作っておき `visible` で切り替えます。
 
 ### `ctx` (createVisualizerLayer の引数)
 
@@ -169,7 +190,11 @@ export async function createVisualizerLayer(ctx) {
 | `cutStartSec` | `number` | scene 内での cut 開始秒 |
 | `sceneTotalSec` | `number` | scene 全体の長さ (countdown 等で使う) |
 | `fontResolver(familyId, weightId)` | callable | `{family: cssStack, weight: "400"}` を返す |
+| `defaultFontId` | `string` | プロジェクトの既定書体の ID。`params.fontFamily` が空欄 (プロジェクト既定) のとき、これを `fontResolver` に渡すと既定書体と指定の太さが使われる (`fontResolver("")` は互換のため LINE Seed JP の標準の太さを返す) |
 | `background` | `object` | 自分より下のレイヤーの見た目情報 (色 / 平均色 / 輝度 / 反対色 / source)。詳細は次節 |
+| `sceneBpm` | `number` | シーンの BPM (未設定なら `0`) |
+| `timelineOffsetSec` | `number` | シーンのプロジェクト内開始秒。`frameState.sceneSec + timelineOffsetSec` が **タイムラインの目盛りと同じ絶対時刻** になる (ビジュアライザがシーンごとでもプロジェクト通しでも同じ意味)。プレビュー / 書き出しで同値 |
+| `staticData` | `object` | サーバ側 `gl_static_data` の戻り値 (未実装なら `{}`) |
 
 ### `ctx.background` (背景情報)
 
@@ -438,6 +463,7 @@ API としては `POST /api/dev/visualizer/preview` が本体です。本番の 
 | `led_grid` | LED グリッド | BPM に合わせて光るドットマトリクス | フルスクリーン fragment shader で `floor(uv * grid)` セル分割 + ハッシュ関数で per-cell color / pulse 決定。`ctx.sceneBpm` を読みつつ `params.bpm > 0` で上書き |
 | `laser_beams` | レーザー光線 | 固定光源 (2 列まで) から扇形のビームが BPM に合わせて振れる / 交差する / 面になる | 光源ごとの扇 (向き・開き・面らしさ・色) を JS で毎フレーム求めて vec4 uniform 配列に流し、fragment shader は「光源から見た角度 → 扇の中の最寄りビーム → 垂直距離」で O(光源数) に描く。フレーズ (数拍) ごとにパターンをシードのハッシュで選び、変わり目は 1 拍で補間。`AdditiveBlending` の例 |
 | `glow_shapes` | 光る図形 (角丸四角 / 円 / 三角 / 星) | ネオン輪郭の図形が一定方向に流れる + 背景パターン | SDF (`sdRoundedBox` / `sdCircle` / `sdEquilateralTriangle` / `sdStar5`) を `vShapeId` で分岐、per-instance に色・線幅をバラつかせる例。背景模様 (水玉 / 格子 / 横線 / 縦線) も同梱 |
+| `comment_feed` | コメント欄 (配信風) | 登録テキストから名前・コメントをランダムに選び、下から上へ流す。タイムラインの時刻でコメント群を切り替え | 音声なし。**時刻だけから見た目を再現する決定的シミュレーション** (到着列はプロジェクト時刻の固定原点から生成するのでカットごとに作り直しても同じ)、純ロジックを `comment-feed-core.js` に分けて Node でテスト、`gl_static_data` / `timelineOffsetSec` / `defaultFontId` / `screenFixed` / `comment_feed`・`text` 型と `showWhen` の利用例。欄の大きさだけの canvas を貼り、見た目が変わらないフレームは upload しない |
 | `wave_ribbons` | ウェーブリボン (ジオメトリック背景) | 半透明の斜めリボンがゆっくり波打つ「光のサテン」風背景 | vec4 uniform 配列で最大 16 本のリボンを 1 fragment shader で順次 `over` 合成。位相だけ `phase0 + speed*t` で更新する低 CPU パターン |
 
 新しいプラグインを書き始めるときは、最も用途が近いものをコピーして編集するのが早いです。`_kit.js` を使う前提で書き始めるなら **`floating_particles` をテンプレート** にするのが最短です。

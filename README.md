@@ -355,6 +355,8 @@ python3 tools/migrate_v3_to_v4.py projects/<id>/scenarios/main.json
 [MIT License](LICENSE) — Copyright (c) 2026 pyoru0309。
 改変・再配布・商用利用すべて自由に行えます。
 
+英語歌詞の口パクに使う発音辞書 (`app/lexicon/`) は [CMUdict](http://www.speech.cs.cmu.edu/cgi-bin/cmudict) — Copyright (C) 1993-2015 Carnegie Mellon University を加工したもので、[同梱のライセンス](app/lexicon/LICENSE-CMUdict.txt) に従います。
+
 ## 同梱素材のクレジット
 
 いずれも pyoru0309 (ぴょうる) が制作・所有 / 利用権を持つ素材で、改変・再配布自由 (MIT に準拠) です。

@@ -1,7 +1,7 @@
 // =============================================================================
 // effect-presets.js
 //
-// キャラの特殊効果 (オーラ / 雷 / 光の筋) のプリセット。お芝居タブの各効果欄の
+// キャラの特殊効果 (オーラ / 雷 / 光の筋 / 光の登場・退場) のプリセット。お芝居タブの各効果欄の
 // 「プリセット」行 (選択 / 名前 / 保存 / 削除)。
 //
 // キャラ・シーン・プロジェクトに依存しない共通データ (app_state/effect_presets.json、
@@ -25,9 +25,10 @@ const KINDS = {
   aura: { label: "オーラ", prefix: "Aura" },
   lightning: { label: "雷", prefix: "Lightning" },
   streaks: { label: "光の筋", prefix: "Streaks" },
+  lightTransition: { label: "光の登場・退場", prefix: "Lt" },
 };
 
-let presets = { aura: [], lightning: [], streaks: [] };
+let presets = { aura: [], lightning: [], streaks: [], lightTransition: [] };
 
 const ui = (kind, name) => elements[`character${KINDS[kind].prefix}${name}`];
 
@@ -49,7 +50,7 @@ export async function loadEffectPresets() {
     const response = await fetch("/api/effect-presets");
     if (!response.ok) throw new Error(await response.text());
     const data = await response.json();
-    presets = { aura: [], lightning: [], streaks: [], ...(data.presets || {}) };
+    presets = { aura: [], lightning: [], streaks: [], lightTransition: [], ...(data.presets || {}) };
   } catch (error) {
     console.warn("effect presets load failed", error);
   }
@@ -57,6 +58,10 @@ export async function loadEffectPresets() {
 }
 
 function sameValue(a, b) {
+  // 光の登場・退場の in / out のような入れ子は、プリセット側にある項目だけを比べる。
+  if (a && typeof a === "object") {
+    return !!b && typeof b === "object" && Object.entries(a).every(([key, value]) => sameValue(value, b[key]));
+  }
   if (typeof a === "number" || typeof b === "number") {
     return Math.abs(Number(a) - Number(b)) < 1e-3;
   }
@@ -65,7 +70,10 @@ function sameValue(a, b) {
 
 // 欄の値がプリセットと一致するか (プリセット側にある項目だけを比べる)。
 function matchesControls(kind, preset) {
-  if (!ui(kind, "Enabled")?.checked) return false;
+  const on = kind === "lightTransition"
+    ? (ui(kind, "InEnabled")?.checked || ui(kind, "OutEnabled")?.checked)
+    : ui(kind, "Enabled")?.checked;
+  if (!on) return false;
   const cur = collectEffectControls(kind) || {};
   return Object.entries(preset.values || {}).every(([key, value]) => key === "enabled" || sameValue(value, cur[key]));
 }

@@ -19,6 +19,7 @@ import {
 import { loadProjects } from "./project.js";
 import { resolvePresetSaveTarget } from "./preset-save-target.js";
 import { loadCharacterDeformEditor, collectCharacterDeform } from "./character-deform-editor.js";
+import { loadCharacterHeadRigEditor, collectCharacterHeadRig } from "./character-head-rig-editor.js";
 import {
   ttsAvailable,
   ttsNarratorList,
@@ -283,6 +284,7 @@ export function loadCharacterManagerForm(character) {
   populateVoiceSelectorsForManager(character.voice || { id: "", emotion: "" });
   applyColorToManagerForm(character.color || "");
   loadCharacterDeformEditor(character);
+  loadCharacterHeadRigEditor(character);
 }
 
 function applyColorToManagerForm(colorValue) {
@@ -442,6 +444,8 @@ export async function saveCharacterManager() {
       voice: voicePersist,
       color: colorValue,
       deform: collectCharacterDeform(),
+      // 頭部リグ (アドバンスド)。一度も設定していないキャラは送らない (= 既存値のまま)。
+      ...(collectCharacterHeadRig() ? { headRig: collectCharacterHeadRig() } : {}),
     }),
   });
   if (!response.ok) {

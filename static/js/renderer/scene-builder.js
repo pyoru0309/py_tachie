@@ -49,11 +49,31 @@ import {
 } from "./effects/char-sparks.js";
 import { createCharacterMaterial } from "./effects/character-material.js";
 import {
+  normalizeLightTransition,
+  computeLightTransitionState,
+  lightTransitionBodyLevel,
+  NEUTRAL_LIGHT_STATE,
+  setupLightBodyMaterial,
+  applyLightStateToBody,
+  sampleBodyPoints,
+  createLightParticles,
+  updateLightParticles,
+  LIGHT_HALO_BLUR_PX,
+} from "./effects/light-transition.js";
+import {
+  HEAD_RIG_ROLE,
+  resolveHeadRig,
+  applyHeadRigLayer,
+  applyHeadRigPose,
+} from "./effects/head-rig.js";
+import { getHeadRigMotion, evaluateHeadRigPose } from "/static/js/head-rig-motion.js";
+import {
   createDeformablePlaneGeometry,
   resolveStretchRegion,
   applyStretchToMaterials,
   resolveSwayPins,
   applySwayPinsToMaterial,
+  PIN_LAYER,
   applySwayTimeToMaterials,
 } from "./effects/char-deform.js";
 import {
@@ -81,6 +101,8 @@ import { ensureVerticalGlyphsForTelops } from "./text-vertical.js";
 // 3σ ≒ 1.5 × blurPx。安全側で `ceil(blurPx * 3) + 2` まで取って端の dark
 // fringe を抑制する (Pillow と同等)。最低 80 で短小 blur の安定性も確保。
 const EFFECT_PADDING_MIN = 80;
+// 光の登場・退場の粒の大きさ計算用 (描画先の大きさ)。
+const _ltSizeTmp = new THREE.Vector2();
 function computeEffectPadding(...blurPxList) {
   const maxBlur = blurPxList.reduce((a, b) => Math.max(a, Number(b) || 0), 0);
   return Math.max(EFFECT_PADDING_MIN, Math.ceil(maxBlur * 3) + 2);
@@ -107,6 +129,15 @@ const ORDER_CHAR_UNDER_OFFSET = 0;
 const ORDER_CHAR_EYE_OFFSET = 1;
 const ORDER_CHAR_MOUTH_OFFSET = 2;
 const ORDER_CHAR_OVER_OFFSET = 3;
+// 頭部リグのキャラだけの板: 後ろ髪 (ベースより奥・光彩より手前) / 頭の土台 (ベースと目の間) /
+// 前髪 (口と前面の間)。renderOrder は小数でも並び順に効く。
+const ORDER_CHAR_RIG_BACK_HAIR_OFFSET = -0.5;
+const ORDER_CHAR_RIG_HEAD_UNDER_OFFSET = 0.5;
+const ORDER_CHAR_RIG_HEAD_OVER_OFFSET = 2.5;
+// 髪だけ揺らす揺れピンのキャラ (hairUrls)。後ろ髪は最奥、前髪は目の下 (eyeAboveBangs) / 口の上。
+const ORDER_CHAR_HAIR_BACK_OFFSET = -0.5;
+const ORDER_CHAR_HAIR_BANGS_UNDER_EYE_OFFSET = 0.75;
+const ORDER_CHAR_HAIR_BANGS_OVER_MOUTH_OFFSET = 2.25;
 const ORDER_VIZ_ABOVE_CHARS = 900; // キャラの直上、前景の下
 const ORDER_CHAR_LAYOUT_BORDER = 920; // B-2: マルチキャラレイアウトの分割線 / 外周線。キャラの上、上字幕/visualizer(above_chars) の下
 const ORDER_FG = 1000;
@@ -291,8 +322,8 @@ function makeCharPlane(width, height, texture, renderOrder) {
 // ShaderMaterial 版 (メイン scene のキャラ表示用)。色フィルタ uniform を持つ。
 // 板は格子化しておく (部分伸縮 / 揺れピンの頂点変形用、char-deform.js)。
 // withPins = 揺れピンのあるキャラ (横も割る)。
-function makeCharPlaneShader(width, height, texture, renderOrder, colorFilter, withPins = false) {
-  const geometry = createDeformablePlaneGeometry(width, height, withPins);
+function makeCharPlaneShader(width, height, texture, renderOrder, colorFilter, detail = false) {
+  const geometry = createDeformablePlaneGeometry(width, height, detail);
   const material = createCharacterMaterial(texture, colorFilter);
   const mesh = new THREE.Mesh(geometry, material);
   mesh.position.set(0, 0, 0);
@@ -807,14 +838,20 @@ function loadImageElementForSampling(url) {
   });
 }
 
-async function buildVisualizer(scene, layerData, urls, renderer, backgroundInfo = null) {
-  const viz = layerData.visualizer;
+// scene = 通常の追加先 (ケンバーンズの効く world group)。screenRoot = 画面固定の追加先
+// (scene 直下)。プラグインが `screenFixed: true` を返したら screenRoot に置く
+// (コメント欄のような画面 UI はカメラのズーム・パンに付いて動かない)。
+//
+// 重ねがけ: viz = 1 枚ぶんの payload、stackIndex = 並び順 (後ろほど手前)。同じ「重なり位置」の
+// もの同士を renderOrder の小数で並べる (隣の定数とは 5 以上離れているので越えない)。
+async function buildVisualizer(scene, layerData, viz, stackIndex, renderer, backgroundInfo = null, screenRoot = null) {
   if (!viz) return null;
   const layerKey = String(viz.layer || "above_bg");
   let renderOrder = ORDER_VIZ_ABOVE_BG;
   if (layerKey === "below_bg") renderOrder = ORDER_VIZ_BELOW_BG;
   else if (layerKey === "above_chars") renderOrder = ORDER_VIZ_ABOVE_CHARS;
   else if (layerKey === "above_fg") renderOrder = ORDER_VIZ_ABOVE_FG;
+  renderOrder += stackIndex * 0.01;
 
   // GL plugin 経路のみ (PNG 連番 fallback は撤去済)。
   if (!viz.gl?.module) return null;
@@ -825,7 +862,7 @@ async function buildVisualizer(scene, layerData, urls, renderer, backgroundInfo 
     // フォント解決: visualizer の params.fontFamily / fontWeight は内部 ID
     // ("line_seed_jp" / "regular") なので、CSS の family stack / numeric weight に
     // 変換して plugin に渡す。
-    const { fontFamilyCssStack, resolveFontWeightCss } = await import("/static/js/font.js");
+    const { fontFamilyCssStack, resolveFontWeightCss, projectDefaultFontId } = await import("/static/js/font.js");
     const fontResolver = (familyId, weightId) => ({
       family: fontFamilyCssStack(familyId || ""),
       weight: resolveFontWeightCss(familyId || "", weightId || "regular"),
@@ -845,7 +882,15 @@ async function buildVisualizer(scene, layerData, urls, renderer, backgroundInfo 
       frameCount: Number(viz.frameCount) || 0,
       cutStartSec: Number(viz.cutStartSec) || 0,
       sceneTotalSec: Number(viz.sceneTotalSec) || 0,
+      // シーンのプロジェクト内開始秒。sceneSec + これ = タイムラインのルーラーと
+      // 同じ絶対時刻 (プレビュー / 書き出しで同値。サーバ _scene_start_sec_for_cut)。
+      timelineOffsetSec: Number(viz.timelineOffsetSec) || 0,
+      // plugin の gl_static_data が返した付帯データ (無ければ空 object)。
+      staticData: (viz.gl.static && typeof viz.gl.static === "object") ? viz.gl.static : {},
       fontResolver,
+      // プロジェクトの既定書体 ID。fontResolver("") は互換のため常に LINE Seed JP の標準の
+      // 太さを返すので、「(プロジェクト既定)」を正しく扱うプラグインは空欄をこれで置き換える。
+      defaultFontId: projectDefaultFontId(),
       // 背景の見た目 (luminance / averageColor / contrastColor / source)。
       // 「自分より下のレイヤーの平均明るさ」を見て加算合成回避や影付け判定に使う。
       background: backgroundInfo || _kitBg.defaultBackgroundInfo(),
@@ -876,10 +921,11 @@ async function buildVisualizer(scene, layerData, urls, renderer, backgroundInfo 
         obj.renderOrder = renderOrder;
       }
     });
-    scene.add(layer.object3D);
+    (layer.screenFixed && screenRoot ? screenRoot : scene).add(layer.object3D);
     return {
       kind: "gl",
       glLayer: layer,
+      payload: viz,
       disposed: false,
     };
   } catch (err) {
@@ -1101,6 +1147,26 @@ async function buildCharacter(scene, char, charIndex, urls, characterEffects, ch
     return loadTexture(url);
   };
 
+  // 頭部リグ (アドバンスド)。scene-bundle が rigUrls を載せたキャラだけ頭と体を別の板にする。
+  const headRig = char.headRig && char.rigUrls
+    ? resolveHeadRig(char.headRig, w, h, char.scale)
+    : null;
+  const [rigBackHairTex, rigHeadUnderTex, rigHeadOverTex] = headRig
+    ? await Promise.all([
+      collect(char.rigUrls.backHair),
+      collect(char.rigUrls.headUnder),
+      collect(char.rigUrls.headOver),
+    ])
+    : [null, null, null];
+  // 髪だけ揺らす揺れピンのキャラは、前髪・後ろ髪が別の板 (後ろ髪は頭部リグなら rigUrls.backHair 側)。
+  const hairUrls = char.hairUrls || null;
+  const [hairBackTex, hairBangsTex] = hairUrls
+    ? await Promise.all([
+      headRig ? null : collect(hairUrls.backHair),
+      collect(hairUrls.bangs),
+    ])
+    : [null, null];
+
   const [
     underTex,
     overTex,
@@ -1162,29 +1228,104 @@ async function buildCharacter(scene, char, charIndex, urls, characterEffects, ch
   // 揺れピン (キャラ定義 deform.pins)。あるキャラだけ板を横にも格子化する。
   const swayPins = resolveSwayPins(char.deform?.pins, w, h);
   const withPins = !!swayPins;
-  const underMesh = makeCharPlaneShader(w, h, underTex, baseOrder + ORDER_CHAR_UNDER_OFFSET, cf, withPins);
-  const eyeMesh = makeCharPlaneShader(w, h, eyeTextures.open || null, baseOrder + ORDER_CHAR_EYE_OFFSET, cf, withPins);
+  // 頭部リグの頭・後ろ髪の板と、光彩・影・オーラの板は 2D の変形なので細かく割る。
+  // 頭部リグのキャラは体の板も頭と同じ細かさにする。既存の伸縮・揺れ変形は y 方向に非線形なので、
+  // メッシュの細かさが板ごとに違うと姿勢 0 でも頭と体が線画 1px 弱ずれる (実測)。
+  const headDetail = headRig ? "dense" : withPins;
+  const underMesh = makeCharPlaneShader(w, h, underTex, baseOrder + ORDER_CHAR_UNDER_OFFSET, cf, headDetail);
+  const eyeMesh = makeCharPlaneShader(w, h, eyeTextures.open || null, baseOrder + ORDER_CHAR_EYE_OFFSET, cf, headDetail);
   // 初期表示は default (= カット選択の口)。再生開始まで「閉じ口」が一瞬出るのを防ぐ。
   const mouthMesh = makeCharPlaneShader(
     w, h, mouthTextures.default || mouthTextures.closed || null,
-    baseOrder + ORDER_CHAR_MOUTH_OFFSET, cf, withPins,
+    baseOrder + ORDER_CHAR_MOUTH_OFFSET, cf, headDetail,
   );
-  const overMesh = makeCharPlaneShader(w, h, overTex, baseOrder + ORDER_CHAR_OVER_OFFSET, cf, withPins);
-  // 本体の板は左右反転 Group の内側なので、ピンはそのまま当てる。
-  for (const mesh of [underMesh, eyeMesh, mouthMesh, overMesh]) {
-    applySwayPinsToMaterial(mesh.material, swayPins);
+  const overMesh = makeCharPlaneShader(w, h, overTex, baseOrder + ORDER_CHAR_OVER_OFFSET, cf, headDetail);
+  const rigBackHairMesh = headRig
+    ? makeCharPlaneShader(w, h, rigBackHairTex, baseOrder + ORDER_CHAR_RIG_BACK_HAIR_OFFSET, cf, "dense")
+    : null;
+  const rigHeadUnderMesh = headRig
+    ? makeCharPlaneShader(w, h, rigHeadUnderTex, baseOrder + ORDER_CHAR_RIG_HEAD_UNDER_OFFSET, cf, "dense")
+    : null;
+  const rigHeadOverMesh = headRig
+    ? makeCharPlaneShader(w, h, rigHeadOverTex, baseOrder + ORDER_CHAR_RIG_HEAD_OVER_OFFSET, cf, "dense")
+    : null;
+  const hairBackMesh = hairBackTex
+    ? makeCharPlaneShader(w, h, hairBackTex, baseOrder + ORDER_CHAR_HAIR_BACK_OFFSET, cf, headDetail)
+    : null;
+  const bangsUnderEye = !!char.eyeAboveBangs;
+  const hairBangsMesh = hairBangsTex
+    ? makeCharPlaneShader(
+      w, h, hairBangsTex,
+      baseOrder + (bangsUnderEye ? ORDER_CHAR_HAIR_BANGS_UNDER_EYE_OFFSET : ORDER_CHAR_HAIR_BANGS_OVER_MOUTH_OFFSET),
+      cf, headDetail,
+    )
+    : null;
+  const bodyMeshes = [
+    hairBackMesh, rigBackHairMesh, underMesh, rigHeadUnderMesh, hairBangsMesh, eyeMesh, mouthMesh, rigHeadOverMesh, overMesh,
+  ].filter(Boolean);
+  // 本体の板は左右反転 Group の内側なので、ピンはそのまま当てる。髪の板だけ髪が対象のピンを受ける。
+  const pinLayerOf = (mesh) => (
+    mesh === hairBangsMesh ? PIN_LAYER.bangs
+      : (mesh === hairBackMesh || mesh === rigBackHairMesh) ? PIN_LAYER.backHair
+        : PIN_LAYER.body
+  );
+  for (const mesh of bodyMeshes) {
+    applySwayPinsToMaterial(mesh.material, swayPins, { layer: pinLayerOf(mesh) });
+  }
+  if (headRig && hairBangsMesh) {
+    // 前髪は頭と一緒に回す。目より手前の前髪には、これまでの頭の前面の板と同じ奥行き (bangsDepth) を付ける。
+    if (!bangsUnderEye) hairBangsMesh.material.userData.rigBangs = true;
+    applyHeadRigLayer(hairBangsMesh.material, headRig, { role: HEAD_RIG_ROLE.head });
+  }
+  if (headRig) {
+    // 前髪には追加の奥行き (bangsDepth) を付ける。
+    rigHeadOverMesh.material.userData.rigBangs = true;
+    applyHeadRigLayer(rigBackHairMesh.material, headRig, { role: HEAD_RIG_ROLE.backHair });
+    applyHeadRigLayer(underMesh.material, headRig, { role: HEAD_RIG_ROLE.body });
+    for (const mesh of [rigHeadUnderMesh, eyeMesh, mouthMesh, rigHeadOverMesh]) {
+      applyHeadRigLayer(mesh.material, headRig, { role: HEAD_RIG_ROLE.head });
+    }
+    applyHeadRigLayer(overMesh.material, headRig, { role: HEAD_RIG_ROLE.body });
   }
 
-  if (underMesh.visible) bodyGroup.add(underMesh);
-  if (eyeMesh.visible) bodyGroup.add(eyeMesh);
-  if (mouthMesh.visible) bodyGroup.add(mouthMesh);
-  if (overMesh.visible) bodyGroup.add(overMesh);
+  for (const mesh of bodyMeshes) {
+    if (mesh.visible) bodyGroup.add(mesh);
+  }
 
   // B-2: char.crop が指定されていれば、各 ShaderMaterial の uClipRect uniform を
   // 書き換えて fragment shader 側で矩形外を discard させる。silhouette 側
   // (= 別 scene、makeCharPlane の MeshBasicMaterial) は今回は対象外 — glow/dropShadow
   // 利用時は effect bleed が起こりうるが、要件次第で後回し。
-  _applyCropToCharacterMeshes([underMesh, eyeMesh, mouthMesh, overMesh], char.crop);
+  _applyCropToCharacterMeshes(bodyMeshes, char.crop);
+
+  // 光の登場・退場 (effects/light-transition.js)。体の材質に設定を入れ、粒を作る。
+  // 粒は左右反転 Group と同じ反転をした別 Group に置く (体の板が見えなくなっても粒は出す)。
+  const ltCfg = normalizeLightTransition(char.lightTransition);
+  let lightTransition = null;
+  if (ltCfg) {
+    for (const mesh of bodyMeshes) setupLightBodyMaterial(mesh.material, ltCfg, w, h);
+    const points = sampleBodyPoints(
+      [hairBackTex, rigBackHairTex, underTex, rigHeadUnderTex, hairBangsTex, overTex, rigHeadOverTex]
+        .map((tex) => tex?.image)
+        .filter(Boolean),
+      w, h, ltCfg, charIndex + 1,
+    );
+    const particles = createLightParticles(points, ltCfg, w, h, { flipX, seed: charIndex + 1 });
+    if (particles) {
+      const particleGroup = new THREE.Group();
+      if (flipX) particleGroup.scale.x = -1;
+      // 体の最前面 (over) と、雷・光の筋の前面よりさらに手前。
+      particles.renderOrder = baseOrder + ORDER_CHAR_OVER_OFFSET + 3;
+      particleGroup.add(particles);
+      group.add(particleGroup);
+    }
+    lightTransition = {
+      cfg: ltCfg,
+      materials: bodyMeshes.map((mesh) => mesh.material),
+      particles,
+      state: NEUTRAL_LIGHT_STATE,
+    };
+  }
 
   scene.add(group);
 
@@ -1195,10 +1336,12 @@ async function buildCharacter(scene, char, charIndex, urls, characterEffects, ch
   const shadowCfg = characterEffects?.dropShadow?.enabled ? characterEffects.dropShadow : null;
   // オーラ (キャラごと・カットごと、effects/aura.js)。光彩・影と同じ輪郭 RT を使う。
   const auraCfg = normalizeAura(char.aura);
-  if (glowCfg || shadowCfg || auraCfg) {
+  // 光の登場・退場の外側の光 (光彩と同じ作り)。
+  const ltHalo = !!(ltCfg && ltCfg.halo > 0);
+  if (glowCfg || shadowCfg || auraCfg || ltHalo) {
     // padding は glow / shadow の blur 半径とオーラの広がりに追従して必要量を確保する。
     const effectPadding = Math.max(
-      computeEffectPadding(glowCfg?.blurPx, shadowCfg?.blurPx),
+      computeEffectPadding(glowCfg?.blurPx, shadowCfg?.blurPx, ltHalo ? LIGHT_HALO_BLUR_PX : 0),
       auraPadding(auraCfg),
     );
     const silhouette = createSilhouettePass(w, h, effectPadding);
@@ -1210,12 +1353,21 @@ async function buildCharacter(scene, char, charIndex, urls, characterEffects, ch
       w, h, mouthTextures.default || mouthTextures.closed || null, 2,
     );
     const silOver = makeCharPlane(w, h, overTex, 3);
+    // 頭部リグのキャラは頭・後ろ髪が別の板なので、輪郭にも足す (輪郭は静止した姿勢で焼き、
+    // 光彩・影の板の頂点で首より上を頭として回す = HEAD_RIG_ROLE.silhouette)。
+    const silRig = [
+      ...(headRig ? [rigBackHairTex, rigHeadUnderTex, rigHeadOverTex] : []),
+      // 髪を別の板にしたキャラは、輪郭にも足す (髪だけの揺れは輪郭には反映しない)。
+      hairBackTex, hairBangsTex,
+    ]
+      .filter(Boolean)
+      .map((tex, i) => makeCharPlane(w, h, tex, 4 + i));
     // 左右反転は silhouette 側にも適用する (= glow/dropShadow も反転後のキャラ形状で
     // 生成)。silhouette.scene のカメラ中心 (0,0) を軸に反転するため、平面を一段
     // Group に入れて scale.x = -1 を掛ける。
     const silBodyGroup = new THREE.Group();
     if (flipX) silBodyGroup.scale.x = -1;
-    silBodyGroup.add(silUnder, silEye, silMouth, silOver);
+    silBodyGroup.add(silUnder, silEye, silMouth, silOver, ...silRig);
     silhouette.scene.add(silBodyGroup);
 
     // glow / shadow で blur 量が違うので別 blur pass を持つ (どちらか有効なら 1 個でも OK)。
@@ -1224,7 +1376,7 @@ async function buildCharacter(scene, char, charIndex, urls, characterEffects, ch
 
     let glowPlane = null;
     if (glowCfg) {
-      glowPlane = createTintPlane(silhouette.width, silhouette.height, withPins);
+      glowPlane = createTintPlane(silhouette.width, silhouette.height, headDetail);
       // 光彩・影の板は反転 Group の外 (中身の silhouette は反転済み) なので x を反転して当てる。
       applySwayPinsToMaterial(glowPlane.material, swayPins, { flipX });
       // v1 と同じく glow はキャラの「下」に置いて発光感を出す (周囲だけ見える)。
@@ -1234,7 +1386,7 @@ async function buildCharacter(scene, char, charIndex, urls, characterEffects, ch
     }
     let shadowPlane = null;
     if (shadowCfg) {
-      shadowPlane = createTintPlane(silhouette.width, silhouette.height, withPins);
+      shadowPlane = createTintPlane(silhouette.width, silhouette.height, headDetail);
       applySwayPinsToMaterial(shadowPlane.material, swayPins, { flipX });
       shadowPlane.renderOrder = baseOrder - 2;
       const ox = Number(shadowCfg.offsetX) || 0;
@@ -1242,10 +1394,18 @@ async function buildCharacter(scene, char, charIndex, urls, characterEffects, ch
       shadowPlane.position.set(ox, oy, 0);
       group.add(shadowPlane);
     }
+    let haloPlane = null;
+    if (ltHalo) {
+      haloPlane = createTintPlane(silhouette.width, silhouette.height, headDetail);
+      applySwayPinsToMaterial(haloPlane.material, swayPins, { flipX });
+      haloPlane.renderOrder = baseOrder - 1;
+      haloPlane.visible = false;
+      group.add(haloPlane);
+    }
     let aura = null;
     if (auraCfg) {
       const auraMeshes = createAuraMeshes(silhouette.width, silhouette.height, auraCfg, {
-        withPins,
+        withPins: headDetail,
         seed: charIndex * 17 + 3,
       });
       // 後ろ = 影・光彩より奥。前 = キャラの最前面レイヤー (over) の直上 (次のキャラは +10)。
@@ -1285,11 +1445,20 @@ async function buildCharacter(scene, char, charIndex, urls, characterEffects, ch
       glowCfg,
       shadowCfg,
       aura,
+      halo: haloPlane
+        ? { plane: haloPlane, blur: createBlurPass(silhouette.width, silhouette.height), ready: false }
+        : null,
     };
     // B-2: crop が指定されていれば、光彩 / ドロップシャドウの tint plane も
     // キャラ本体と同じ world-space 矩形でクリップする (= 隣スロットへの滲み防止)。
     // tint plane はキャラ group 配下なので uClipRect は world 座標のままでよい。
-    _applyCropToCharacterMeshes([glowPlane, shadowPlane, aura?.back, aura?.front, aura?.lines], char.crop);
+    _applyCropToCharacterMeshes([glowPlane, shadowPlane, haloPlane, aura?.back, aura?.front, aura?.lines], char.crop);
+    if (headRig) {
+      // 光彩・影・オーラの板は反転 Group の外 (中身の輪郭は反転済み) なので x を反転して当てる。
+      for (const mesh of [glowPlane, shadowPlane, haloPlane, aura?.back, aura?.front, aura?.lines]) {
+        if (mesh) applyHeadRigLayer(mesh.material, headRig, { role: HEAD_RIG_ROLE.silhouette, flipX });
+      }
+    }
   }
 
   // 雷・光の筋 (キャラの特殊効果 Phase B、effects/char-sparks.js)。輪郭の点はキャラの絵
@@ -1298,7 +1467,9 @@ async function buildCharacter(scene, char, charIndex, urls, characterEffects, ch
   const streaksCfg = normalizeStreaks(char.streaks);
   let sparks = null;
   if (lightningCfg || streaksCfg) {
-    const outline = extractOutline([underTex?.image, overTex?.image], w, h, { flipX });
+    const outline = extractOutline(
+      [underTex?.image, overTex?.image, hairBackTex?.image, hairBangsTex?.image].filter(Boolean), w, h, { flipX },
+    );
     sparks = createCharSparks({
       lightning: lightningCfg,
       streaks: streaksCfg,
@@ -1352,17 +1523,29 @@ async function buildCharacter(scene, char, charIndex, urls, characterEffects, ch
     stretchRegion: resolveStretchRegion(char.deform?.stretch, h),
     // 変形を流し込む material (本体 4 枚 + 光彩 / 影)。
     deformMaterials: [
-      underMesh, eyeMesh, mouthMesh, overMesh,
-      effects?.glowPlane, effects?.shadowPlane, effects?.aura?.back, effects?.aura?.front, effects?.aura?.lines,
+      ...bodyMeshes,
+      effects?.glowPlane, effects?.shadowPlane, effects?.halo?.plane,
+      effects?.aura?.back, effects?.aura?.front, effects?.aura?.lines,
     ]
       .map((mesh) => mesh?.material)
       .filter(Boolean),
     lastStretchKey: "0|1",
     // 雷・光の筋 (無ければ null)。
     sparks,
+    // 光の登場・退場 (無ければ null)。update() でカット内の時刻とカットの長さから状態を出す。
+    lightTransition,
     // 揺れピン。update() でシーン通算秒と強さ (カット側 sway.strength、未設定 = 1) を流す。
     hasSwayPins: withPins,
     swayStrength: _normalizeSwayStrength(char.sway),
+    // 頭部リグ (無ければ null)。update() でシーン通算秒・声の有無・カット側の head から姿勢を求める。
+    // 動きの状態はキャラ (カットのキャラ id) ごとにシーン内で共通 (head-rig-motion.js のキャッシュ)。
+    headRig: headRig
+      ? {
+        motion: getHeadRigMotion(String(char.id || ""), headRig.params),
+        cut: char.head || null,
+        lastPoseKey: "",
+      }
+      : null,
   };
 }
 
@@ -1471,7 +1654,7 @@ export async function buildScene(
   const world = new THREE.Group();
   scene.add(world);
   const urls = [];
-  const meshes = { bg: null, fg: null, dialogue: null, telops: null, characters: [], videoLayers: null, world };
+  const meshes = { bg: null, fg: null, dialogue: null, telops: null, characters: [], videoLayers: null, visualizers: [], world };
   const characterEffects = layerData.characterEffects || {};
   const cutStartSec = Number(layerData.cutStartSec) || 0;
   const projectFps = Number(layerData?.fps) > 0 ? Number(layerData.fps) : 24;
@@ -1501,9 +1684,11 @@ export async function buildScene(
     ? bgPromise.then((bg) => computeBackgroundInfoForScene(bg, videoProvider, layerData))
     : Promise.resolve(null);
   const visualizerPromise = layerData?.visualizer
-    ? backgroundInfoPromise.then((backgroundInfo) =>
-        buildVisualizer(world, layerData, urls, renderer, backgroundInfo))
-    : Promise.resolve(null);
+    ? backgroundInfoPromise.then((backgroundInfo) => Promise.all(
+        [layerData.visualizer, ...(layerData.visualizer.stack || [])].map((viz, i) =>
+          buildVisualizer(world, layerData, viz, i, renderer, backgroundInfo, scene)),
+      ))
+    : Promise.resolve([]);
   // dialogue のセリフ枠 blend は「実際に背景 plane が作られたか」を必要とする。
   // assetUrl があっても loadTexture が失敗 (404 等) して plane が作られないケースは
   // 透明背景と同じ挙動になるので、bg 結果を待ってから dialogue を構築する。
@@ -1530,7 +1715,8 @@ export async function buildScene(
   meshes.bg = all[0];
   meshes.fg = all[1];
   meshes.dialogue = all[2];
-  meshes.visualizer = all[3];
+  meshes.visualizers = (all[3] || []).filter(Boolean);
+  meshes.visualizer = meshes.visualizers[0] || null; // PoC ベンチ互換 (1 枚目)
   meshes.telops = all[4];
   meshes.videoLayers = all[5];
   const sceneBackgroundInfo = all[6] || null;
@@ -1674,7 +1860,7 @@ export async function buildScene(
     // ビジュアライザのフレーム選択 (連番 PNG を elapsedSec で量子化)。
     // GPU の Texture は 1 枚だけ使い回し、image を差し替えて upload する。
     // 必要な範囲だけ lazy load する (build 時に全 frame を発火しない)。
-    if (meshes.visualizer && meshes.visualizer.kind === "gl") {
+    for (const viz of meshes.visualizers) {
       // GL plugin 経路: plugin の update() に frameState を渡すだけ。
       // 内部の uniforms / geometry は plugin が管理する。
       //
@@ -1685,13 +1871,12 @@ export async function buildScene(
       // 以前は `(elapsedSec - cutStartSec)` していたが、elapsedSec が cut-local
       // のままなので scene 開始から遠いカットほど負値 → 0 clamp で
       // 「1 frame 目で止まる」症状を起こしていた。
-      const viz = meshes.visualizer;
       if (!viz.disposed && viz.glLayer?.update) {
-        const dur = Number(layerData.visualizer?.frameDurationSec) || (1 / 12);
-        const cutStart = Number(layerData.visualizer?.cutStartSec) || 0;
+        const dur = Number(viz.payload.frameDurationSec) || (1 / 12);
+        const cutStart = Number(viz.payload.cutStartSec) || 0;
         let frameIdx = Math.floor(elapsedSec / dur);
         if (frameIdx < 0) frameIdx = 0;
-        const fmax = (Number(layerData.visualizer?.frameCount) || 0) - 1;
+        const fmax = (Number(viz.payload.frameCount) || 0) - 1;
         if (fmax >= 0 && frameIdx > fmax) frameIdx = fmax;
         const sceneSec = cutStart + elapsedSec;
         try {
@@ -1816,6 +2001,18 @@ export async function buildScene(
         charInstance.lastStretchKey = stretchKey;
         applyStretchToMaterials(charInstance.deformMaterials, charInstance.stretchRegion, stretchDy, motionScale);
       }
+      // 頭部リグ: 姿勢はシーン通算秒 (量子化前) と「いま声が出ているか」から決める (head-rig-motion.js)。
+      if (charInstance.headRig) {
+        const rigLocal = (rawElapsedSec != null && Number.isFinite(Number(rawElapsedSec)))
+          ? Number(rawElapsedSec) : (Number(elapsedSec) || 0);
+        const pose = evaluateHeadRigPose(charInstance.headRig.motion, {
+          sceneSec: cutStartSec + rigLocal,
+          voiced: !!effectVoicedByChar?.[charInstance.id],
+          cut: charInstance.headRig.cut,
+          flipX: charInstance.flipX,
+        });
+        applyHeadRigPose(charInstance.deformMaterials, pose);
+      }
       // 揺れピン: 時間はシーン通算秒 (量子化前の経過秒があればそちら)。カットを跨いでも
       // 揺れが途切れず、書き出しでも同じ時刻の形になる。
       if (charInstance.hasSwayPins) {
@@ -1844,6 +2041,27 @@ export async function buildScene(
       // 表情が変わるのは目パチ / 口パクのときだけなので、ほとんどのフレームで
       // skip できる。tint plane の material には前回の blurred texture が
       // bind されたまま残るため見た目は変わらない。
+      // 光の登場・退場: カット内の時刻 (量子化前) とカットの長さから状態を出し、体と粒へ流す。
+      // 体の見え方 (bodyLevel) はほかの効果 (光彩・影・オーラ・雷・光の筋) の明るさに掛ける。
+      const lt = charInstance.lightTransition;
+      let bodyLevel = 1;
+      if (lt) {
+        const ltLocal = (rawElapsedSec != null && Number.isFinite(Number(rawElapsedSec)))
+          ? Number(rawElapsedSec) : (Number(elapsedSec) || 0);
+        const st = computeLightTransitionState(lt.cfg, ltLocal, cutDurationSec);
+        lt.state = st;
+        applyLightStateToBody(lt.materials, st);
+        bodyLevel = lightTransitionBodyLevel(st);
+        if (lt.particles) {
+          let pxScale = 1;
+          if (renderer?.getDrawingBufferSize) {
+            const size = renderer.getDrawingBufferSize(_ltSizeTmp);
+            if (size.x > 0) pxScale = size.x / CANVAS_WIDTH;
+          }
+          updateLightParticles(lt.particles, lt.cfg, st, { pxScale: pxScale * motionScale, alpha: motionOpacity });
+        }
+      }
+
       // 雷・光の筋 (キャラの特殊効果 Phase B)。時刻はシーン通算秒 (量子化前)。
       if (charInstance.sparks) {
         const sp = charInstance.sparks;
@@ -1857,7 +2075,10 @@ export async function buildScene(
         }
         updateCharSparks(sp, {
           timeSec: now,
-          levels: { lightning: sp.follow.lightning.level, streaks: sp.follow.streaks.level },
+          levels: {
+            lightning: sp.follow.lightning.level * bodyLevel,
+            streaks: sp.follow.streaks.level * bodyLevel,
+          },
         });
       }
 
@@ -1875,6 +2096,8 @@ export async function buildScene(
 
         if (eff.glowPlane && eff.glowCfg) {
           const opacity = Math.max(0, Math.min(1, Number(eff.glowCfg.opacity) || 0));
+          // 光の登場・退場で体が見えない分だけ薄くする (ぼかしの作り直しの判定には使わない)。
+          const shownOpacity = opacity * bodyLevel;
           const blurPx = Math.max(0, Number(eff.glowCfg.blurPx) || 0);
           if (opacity > 0 && blurPx > 0) {
             // 表情が変わったときだけ blur を再計算。前回の rtB.texture が
@@ -1889,13 +2112,13 @@ export async function buildScene(
               setTint(eff.glowPlane.material, {
                 texture: blurredTex,
                 color: eff.glowCfg.color || "#ffffff",
-                opacity,
+                opacity: shownOpacity,
               });
             } else {
               // 色 / opacity のみ変わるケースは uniform だけ更新 (blur は再利用)
               setTint(eff.glowPlane.material, {
                 color: eff.glowCfg.color || "#ffffff",
-                opacity,
+                opacity: shownOpacity,
               });
             }
             eff.glowPlane.visible = true;
@@ -1917,11 +2140,29 @@ export async function buildScene(
           const now = cutStartSec + auraLocal;
           const target = _effectTarget(a.cfg, effectVoicedByChar, charInstance.id);
           _followLevel(a, target, now, a.cfg.fadeSec);
-          updateAuraMeshes(a, { timeSec: now, level: a.level });
+          updateAuraMeshes(a, { timeSec: now, level: a.level * bodyLevel });
+        }
+
+        // 光の登場・退場の外側の光。輪郭が変わったときだけぼかし直し、明るさは毎フレーム。
+        if (eff.halo && lt) {
+          const hl = eff.halo;
+          if (effDirty || !hl.ready) {
+            hl.ready = true;
+            setTint(hl.plane.material, {
+              texture: hl.blur.pass.apply(renderer, eff.silhouette.rt.texture, LIGHT_HALO_BLUR_PX),
+              color: lt.cfg.color,
+            });
+          }
+          // 外側の光は輪郭のぼかし (縁で 0.5 前後) に掛けるので、見えるように 1.6 倍してから 1 で頭打ち。
+          const haloOpacity = Math.min(1, lt.state.halo * lt.cfg.halo * lt.cfg.intensity * 1.6) * motionOpacity;
+          setTint(hl.plane.material, { opacity: haloOpacity });
+          hl.plane.visible = haloOpacity > 0.002;
         }
 
         if (eff.shadowPlane && eff.shadowCfg) {
           const opacity = Math.max(0, Math.min(1, Number(eff.shadowCfg.opacity) || 0));
+          // 光の登場・退場で体が見えない分だけ薄くする (ぼかしの作り直しの判定には使わない)。
+          const shownOpacity = opacity * bodyLevel;
           const blurPx = Math.max(0, Number(eff.shadowCfg.blurPx) || 0);
           if (opacity > 0 && blurPx > 0) {
             if (effDirty || eff._lastShadowBlurPx !== blurPx) {
@@ -1934,12 +2175,12 @@ export async function buildScene(
               setTint(eff.shadowPlane.material, {
                 texture: blurredTex,
                 color: eff.shadowCfg.color || "#000000",
-                opacity,
+                opacity: shownOpacity,
               });
             } else {
               setTint(eff.shadowPlane.material, {
                 color: eff.shadowCfg.color || "#000000",
-                opacity,
+                opacity: shownOpacity,
               });
             }
             eff.shadowPlane.visible = true;
@@ -2083,8 +2324,15 @@ export async function buildScene(
         eff.blurGlow?.dispose();
         eff.blurShadow?.dispose();
         eff.aura?.blur?.dispose();
+        eff.halo?.blur?.dispose();
       }
       if (charInstance.sparks) disposeCharSparks(charInstance.sparks);
+      // 光の登場・退場の粒 (THREE.Points は上の isMesh の走査に入らない)。
+      const ltParticles = charInstance.lightTransition?.particles;
+      if (ltParticles) {
+        ltParticles.geometry?.dispose();
+        ltParticles.material?.dispose();
+      }
     }
     // 背景 cover / blur 用 RT も解放。cover は v2 direct-texture + blur のときだけ
     // 生成される (それ以外は texture.repeat/offset で済ませる)。
@@ -2115,9 +2363,9 @@ export async function buildScene(
     }
     // ビジュアライザ: GL plugin を dispose。disposed フラグを先に立てて
     // in-flight な update が走らないようガード。
-    if (meshes.visualizer) {
-      meshes.visualizer.disposed = true;
-      try { meshes.visualizer.glLayer?.dispose?.(); } catch (err) {
+    for (const viz of meshes.visualizers) {
+      viz.disposed = true;
+      try { viz.glLayer?.dispose?.(); } catch (err) {
         console.warn("[visualizer] GL plugin dispose threw:", err);
       }
     }

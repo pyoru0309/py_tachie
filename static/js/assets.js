@@ -63,7 +63,8 @@ export const ASSET_CATEGORY_ACCEPT = {
   foregrounds: ".png,.jpg,.jpeg,.webp,.avif",
   overlays: ".png,.webp,.avif",
   fonts: ".otf,.ttf",
-  audio: ".wav,.mp3,.m4a,.aac,.ogg",
+  // .lab = 音素ラベル (VOICEPEAK の書き出し等)。同じ名前の音声と一緒に入れると母音口パクになる。
+  audio: ".wav,.mp3,.m4a,.aac,.ogg,.lab",
   sound_effects: ".wav,.mp3,.m4a,.aac,.ogg",
   videos: ".mp4,.mov,.webm,.mkv",
   midi: ".mid,.midi",
@@ -72,7 +73,7 @@ export const ASSET_CATEGORY_ACCEPT = {
 
 // state.scenario を走査して、現在プロジェクトで参照されている音声 rootPath の Set を返す。
 // 参照ソース:
-//   - cut.audio (話者音声)
+//   - cut.audio (話者音声) / cut.coSpeakers[].audio (同時に話すキャラの声)
 //   - scene.bgmTracks[].src (シーンごとの BGM)
 //   - scenario.projectSettings.bgmTracks[].src (プロジェクト通しの BGM)
 // scene.soundEffects は別カテゴリ (sound_effects) なので除外。
@@ -88,6 +89,7 @@ function collectReferencedAudioPaths() {
   for (const scene of scenario.scenes || []) {
     for (const cut of scene?.cuts || []) {
       add(cut?.audio);
+      for (const co of cut?.coSpeakers || []) add(co?.audio);
     }
     for (const bgm of scene?.bgmTracks || []) {
       add(bgm?.src);
@@ -101,6 +103,7 @@ function collectReferencedAudioPaths() {
   // v3 以前互換: scenario.cuts (scenes に入っていないルートレベル) も走査。
   for (const cut of scenario.cuts || []) {
     add(cut?.audio);
+    for (const co of cut?.coSpeakers || []) add(co?.audio);
   }
   return used;
 }
@@ -1022,7 +1025,10 @@ async function uploadAssets(files) {
     }
     markAssetManagerDirty();
     await refreshAssetManager();
-    showToast("アップロードが完了しました");
+    const labCount = Array.isArray(data.sidecars) ? data.sidecars.length : 0;
+    showToast(labCount
+      ? `アップロードが完了しました（音素ラベル ${labCount} 件: 同じ名前の音声が母音で口パクします）`
+      : "アップロードが完了しました");
   } catch (error) {
     console.error(error);
     elements.assetUploadStatus.textContent = "";

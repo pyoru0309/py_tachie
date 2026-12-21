@@ -135,9 +135,9 @@ export async function createVisualizerLayer(ctx) {
     c2d.clearRect(0, 0, canvas.width, canvas.height);
     if (p.opacity <= 0) return;
 
-    // 内部 ID を CSS 値に解決。空文字 (= 既定書体) はプロジェクト既定にフォールバック
-    // する責務が resolver にある。
-    const cssFont = resolveFont(p.fontFamily, p.fontWeight);
+    // 内部 ID を CSS 値に解決。空欄 = 「(プロジェクト既定)」。fontResolver("") は常に LINE Seed JP を返すので
+    // プロジェクトの既定書体 ID に置き換えてから解決する。
+    const cssFont = resolveFont(p.fontFamily || ctx.defaultFontId || "", p.fontWeight);
 
     c2d.save();
     c2d.globalAlpha = p.opacity;

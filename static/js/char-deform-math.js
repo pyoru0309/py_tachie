@@ -47,22 +47,47 @@ export function makeDeformRow(stretch, h, k) {
 }
 
 // 揺れピンの変位 (GLSL charSway と同じ式)。pins は resolveSwayPins (char-deform.js) と
-// 同じ形 ({ a: [x, y, 半径, 種類], b: [振れx, 振れy, ω, 位相] }、ローカル px)。
-export function swayDisplacement(pins, p, t, strength = 1, flipX = 1) {
+// 同じ形 ({ a: [x, y, 半径, 種類 + 2·対象 + 8·揺れ方], b: [振れx, 振れy, ω, 位相] }、ローカル px)。
+// layer = 板の種類 (0 = 体ほか / 1 = 前髪 / 2 = 後ろ髪)。
+export function decodePinCode(code) {
+  let c = code + 0.25;
+  const style = Math.floor(c / 8);
+  c -= style * 8;
+  const target = Math.floor(c / 2);
+  const kind = Math.floor(c - target * 2);
+  return { kind, target, style };
+}
+
+export function pinAppliesToLayer(target, layer) {
+  if (target === 0) return true;
+  if (target === 1) return layer === 1;
+  if (target === 2) return layer === 2;
+  return layer === 1 || layer === 2;
+}
+
+// 風: 向きの側へ流れたまま (0.07〜1.0)、はためき + ゆっくりした強弱。
+export function windWave(ph) {
+  return (0.55 + 0.3 * Math.sin(ph) + 0.1 * Math.sin(2.3 * ph + 1.3) + 0.05 * Math.sin(4.7 * ph + 0.4))
+    * (0.85 + 0.15 * Math.sin(0.29 * ph + 2.0));
+}
+
+export function swayDisplacement(pins, p, t, strength = 1, flipX = 1, layer = 0) {
   if (!pins?.length || strength === 0) return [0, 0];
   let dx = 0;
   let dy = 0;
   let fixedW = 0;
   for (const { a, b } of pins) {
+    const { kind, target, style } = decodePinCode(a[3]);
+    if (!pinAppliesToLayer(target, layer)) continue;
     const u = Math.hypot(p[0] - a[0] * flipX, p[1] - a[1]) / a[2];
     if (u >= 1) continue;
     const f = (1 - u * u) ** 2;
-    if (a[3] > 0.5) {
+    if (kind > 0.5) {
       fixedW = Math.max(fixedW, f);
       continue;
     }
     const ph = t * b[2] + b[3] - 1.2 * u;
-    const wave = Math.sin(ph) + 0.25 * Math.sin(2.3 * ph + 1.3);
+    const wave = style > 0.5 ? windWave(ph) : Math.sin(ph) + 0.25 * Math.sin(2.3 * ph + 1.3);
     dx += b[0] * flipX * f * wave;
     dy += b[1] * f * wave;
   }

@@ -20,10 +20,12 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
+from .character_head_rig import normalize_character_head
 from .character_deform import (
     normalize_character_aura,
     normalize_character_lightning,
     normalize_character_streaks,
+    normalize_character_light_transition,
     normalize_character_sway,
 )
 from .assets import asset_url
@@ -77,6 +79,10 @@ class CharacterRequest:
     # 雷・光の筋 (キャラの特殊効果 Phase B)。None = 無し。
     lightning: dict[str, Any] | None = None
     streaks: dict[str, Any] | None = None
+    # 光の登場・退場 (光の粒で集まる / 飛び散る)。None = 無し。
+    light_transition: dict[str, Any] | None = None
+    # 頭の動き (カット側、app/character_head_rig.py)。None = 既定。キャラ定義に頭部リグが無ければ無視。
+    head: dict[str, Any] | None = None
 
 
 @dataclass
@@ -129,6 +135,8 @@ class RenderRequest:
     # enable_optical_kerning と AND で作用。重い処理だが字形ベースで詰まり方が均等になる。
     optical_kerning_high_quality: bool = False
     output_name: str | None = None
+    # 同時に話すキャラのインスタンス ID (cut.coSpeakers)。非話者として暗くしない。
+    co_speaker_ids: list[str] = field(default_factory=list)
     motion_zoom_scale: float = 1.0
     motion_zoom_origin: str = "center"
     # F4.5: 背景画像のぼかし量 (px)。0 で無効。シーンの videoTrack には適用しない
@@ -842,8 +850,20 @@ def bake_preview_layers(
     mouth_variant_paths: dict[str, str | None],
     is_speaker: bool,
     inactive_opacity: float,
+    head_rig: dict[str, Any] | None = None,
+    hair_split: bool = False,
 ) -> dict[str, Any]:
     """話者・非話者ごとに必要なレイヤー素材を焼く。アンチエイリアスはプレビューでは省略。
+
+    hair_split (髪だけに効かせる揺れピンのあるキャラ、character_deform.deform_needs_hair_split) なら、
+    前髪 (と、頭部リグなしなら後ろ髪) を under / over / 頭の板から外して別の板 ("hair") にする:
+      hair.backHair = 後ろ髪 (頭部リグありのときは rig.backHair がもともと後ろ髪だけなので作らない)
+      hair.bangs = 前髪。重なり順は eyeAboveBangs に従い、目の下 / 口の上に置く (scene-builder)。
+
+    head_rig (頭部リグが有効なキャラだけ、{"headPath", "frontRole"}) を渡すと、頭と体を別の板に分ける:
+      rigBackHair = 後ろ髪 / under = ベース (首から下) / rigHeadUnder = 頭の土台 + 頬 (+ 目より奥の前髪)
+      目・口 (従来どおり) / rigHeadOver = 前髪 (+ 頭役の前面) / over = 体役の前面
+    頭部リグなしのキャラは従来どおり under / over の 2 枚に固める。
 
     v4 では ベース → 頬 → (eyeAboveBangs=true なら 前髪) → 目 → 口 → (eyeAboveBangs=false なら 前髪) → 前面 の順で焼く。
     口パク／目パチで差し替えが必要なのは目と口だけ。それ以外は under/over に固める。
@@ -858,6 +878,7 @@ def bake_preview_layers(
         *(character_request.fronts or []),
         *eye_variant_paths.values(),
         *mouth_variant_paths.values(),
+        (head_rig or {}).get("headPath"),
     ]
     layer_size = (1024, 1536)
     for rel in candidate_rels:
@@ -874,28 +895,62 @@ def bake_preview_layers(
     base = _load_preview_layer(project_root, character_request.base, rw, layer_size)
     cheek = _load_preview_layer(project_root, character_request.cheek, rw, layer_size)
     bangs = _load_preview_layer(project_root, character_request.bangs, rw, layer_size)
+    hair_layers: dict[str, Image.Image] | None = None
+    if hair_split:
+        hair_layers = {}
+        if bangs is not None:
+            hair_layers["bangs"] = bangs
+            bangs = None  # 以降の under / over / 頭の板には焼かない
+        if back_hair is not None and not (head_rig and head_rig.get("headPath")):
+            hair_layers["backHair"] = back_hair
+            back_hair = None
     front_layers = [
         layer
         for rel in (character_request.fronts or [])
         if (layer := _load_preview_layer(project_root, rel, rw, layer_size)) is not None
     ]
 
-    under = Image.new("RGBA", layer_size, (0, 0, 0, 0))
-    # 後ろ髪は最下層 (base よりも下)。Phase 1 で back_hair カテゴリを追加。
-    if back_hair is not None:
-        under.alpha_composite(back_hair, (0, 0))
-    if base is not None:
-        under.alpha_composite(base, (0, 0))
-    if cheek is not None:
-        under.alpha_composite(cheek, (0, 0))
-    if character_request.eye_above_bangs and bangs is not None:
-        under.alpha_composite(bangs, (0, 0))
+    rig_layers: dict[str, Image.Image] | None = None
+    if head_rig and head_rig.get("headPath"):
+        head = _load_preview_layer(project_root, head_rig.get("headPath"), rw, layer_size)
+        front_is_head = head_rig.get("frontRole") == "head"
+        rig_back = Image.new("RGBA", layer_size, (0, 0, 0, 0))
+        if back_hair is not None:
+            rig_back.alpha_composite(back_hair, (0, 0))
+        under = Image.new("RGBA", layer_size, (0, 0, 0, 0))
+        if base is not None:
+            under.alpha_composite(base, (0, 0))
+        head_under = Image.new("RGBA", layer_size, (0, 0, 0, 0))
+        if head is not None:
+            head_under.alpha_composite(head, (0, 0))
+        if cheek is not None:
+            head_under.alpha_composite(cheek, (0, 0))
+        if character_request.eye_above_bangs and bangs is not None:
+            head_under.alpha_composite(bangs, (0, 0))
+        head_over = Image.new("RGBA", layer_size, (0, 0, 0, 0))
+        if not character_request.eye_above_bangs and bangs is not None:
+            head_over.alpha_composite(bangs, (0, 0))
+        over = Image.new("RGBA", layer_size, (0, 0, 0, 0))
+        for layer in front_layers:
+            (head_over if front_is_head else over).alpha_composite(layer, (0, 0))
+        rig_layers = {"backHair": rig_back, "headUnder": head_under, "headOver": head_over}
+    else:
+        under = Image.new("RGBA", layer_size, (0, 0, 0, 0))
+        # 後ろ髪は最下層 (base よりも下)。Phase 1 で back_hair カテゴリを追加。
+        if back_hair is not None:
+            under.alpha_composite(back_hair, (0, 0))
+        if base is not None:
+            under.alpha_composite(base, (0, 0))
+        if cheek is not None:
+            under.alpha_composite(cheek, (0, 0))
+        if character_request.eye_above_bangs and bangs is not None:
+            under.alpha_composite(bangs, (0, 0))
 
-    over = Image.new("RGBA", layer_size, (0, 0, 0, 0))
-    if not character_request.eye_above_bangs and bangs is not None:
-        over.alpha_composite(bangs, (0, 0))
-    for layer in front_layers:
-        over.alpha_composite(layer, (0, 0))
+        over = Image.new("RGBA", layer_size, (0, 0, 0, 0))
+        if not character_request.eye_above_bangs and bangs is not None:
+            over.alpha_composite(bangs, (0, 0))
+        for layer in front_layers:
+            over.alpha_composite(layer, (0, 0))
 
     # 同じ PNG が複数キーに割り当たる (「口開け」が open と あ を兼ねる等) ことが多いので
     # パス単位で 1 回だけ読む。dim_character は新しい Image を返すので共有しても安全。
@@ -920,6 +975,11 @@ def bake_preview_layers(
         if opacity < 1.0:
             under = dim_character(under, opacity)
             over = dim_character(over, opacity)
+            if rig_layers:
+                rig_layers = {key: dim_character(layer, opacity) for key, layer in rig_layers.items()}
+            if hair_layers:
+                # bangs / back_hair は読み込んだ Image そのもの (ほかでは使っていない) なので、その場で暗くしてよい。
+                hair_layers = {key: dim_character(layer, opacity) for key, layer in hair_layers.items()}
             # dim_character は引数をその場で書き換える。load_variant で同じ Image を
             # 複数キーが共有しているので、コピーしてから暗くする (二重適用防止)。
             for key, layer in eye_layers.items():
@@ -935,6 +995,8 @@ def bake_preview_layers(
         "over": over,
         "eyes": eye_layers,
         "mouths": mouth_layers,
+        "rig": rig_layers,
+        "hair": hair_layers,
     }
 
 
@@ -1032,6 +1094,8 @@ def character_request_from_payload(payload: dict[str, Any], fallback: dict[str, 
         aura=normalize_character_aura(payload.get("aura")),
         lightning=normalize_character_lightning(payload.get("lightning")),
         streaks=normalize_character_streaks(payload.get("streaks")),
+        light_transition=normalize_character_light_transition(payload.get("lightTransition")),
+        head=normalize_character_head(payload.get("head")),
     )
 
 
@@ -1134,6 +1198,22 @@ def request_from_payload(
     if speaker_character_id and not speaker_name:
         speaker = next((character for character in characters if character.id == speaker_character_id), None)
         speaker_name = speaker.name if speaker else ""
+    # 同時に話すキャラ (cut.coSpeakers)。カットに居るキャラだけ。話者名欄には
+    # メインの話者に続けて「・」でつなぐ (セリフ本文はメインのまま)。
+    co_speaker_ids: list[str] = []
+    for item in payload.get("coSpeakers") or []:
+        cid = str(item.get("characterId") or "") if isinstance(item, dict) else ""
+        if not cid or cid == speaker_character_id or cid in co_speaker_ids:
+            continue
+        if any(character.id == cid for character in characters):
+            co_speaker_ids.append(cid)
+    if co_speaker_ids and speaker_character_id:
+        names = [speaker_name] if speaker_name else []
+        for cid in co_speaker_ids:
+            co = next((character for character in characters if character.id == cid), None)
+            if co and co.name and co.name not in names:
+                names.append(co.name)
+        speaker_name = "・".join(names)
 
     motion_type = str(payload.get("motionType") or "none")
     motion_settings = payload.get("motionSettings") if isinstance(payload.get("motionSettings"), dict) else {}
@@ -1165,6 +1245,7 @@ def request_from_payload(
         speech_placement=text_style.get("speechPlacement") or payload.get("speechPlacement") or "bottom",
         show_speech_box=bool(payload.get("showSpeechBox", True)),
         speaker_character_id=speaker_character_id,
+        co_speaker_ids=co_speaker_ids,
         speaker_name=speaker_name,
         speaker_name_font_size=_project_default_int("speakerNameFontSize", 28, min_value=12, max_value=80),
         show_speaker_name=bool(

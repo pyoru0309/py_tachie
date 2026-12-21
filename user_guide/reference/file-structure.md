@@ -42,6 +42,8 @@ projects/<project_id>/
     audio/
     fonts/
     overlays/
+    comment_icons/     (任意。コメント欄ビジュアライザの視聴者アイコン画像。共通の assets/comment_icons/ も可)
+    credit_images/     (任意。エンドロールに置くロゴなどの画像。共通の assets/credit_images/ も可)
   generated/
     manifest.json
   cache/

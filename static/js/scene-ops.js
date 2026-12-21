@@ -26,6 +26,7 @@ import {
   assignSceneMembership,
 } from "./scenario.js";
 import { PROJECT_FPS } from "./timecode.js";
+import { anyVisualizerEnabled } from "./visualizer-layers.js";
 
 let deps = {
   scheduleScenarioSave: () => {},
@@ -153,7 +154,7 @@ function mergeAdjacentScenes(keeperIndex, absorbedIndex) {
   const lost = [];
   if ((absorbed.bgmTracks || []).length > 0) lost.push("BGM");
   if (absorbed.videoTrack) lost.push("背景動画");
-  if (absorbed.visualizer?.enabled) lost.push("ビジュアライザ");
+  if (anyVisualizerEnabled(absorbed.visualizer)) lost.push("ビジュアライザ");
   if (absorbed.breath?.amplitudePx > 0 || absorbed.bpmBob?.amplitudePx > 0) lost.push("体の揺れ");
   if (absorbed.transition?.type && absorbed.transition.type !== "none") lost.push("シーン入りトランジション");
   if (absorbed.background) lost.push("背景");

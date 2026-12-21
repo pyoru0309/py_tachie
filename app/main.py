@@ -25,6 +25,8 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 
+from .character_deform import deform_needs_hair_split
+from .character_head_rig import estimate_head_rig_params, head_rig_is_active, normalize_head_rig
 from .compositor import (
     CANVAS_SIZE,
     apply_idle_motion_to_payload,
@@ -245,6 +247,7 @@ from .scenario import (
     ensure_scene_layer_presets,
     ensure_scenario,
     resolve_effective_scene,
+    visualizer_layer_specs,
     first_character_id,
     normalize_character_state,
     normalize_cut_state,
@@ -425,10 +428,19 @@ async def upload_asset_files(
     target_dir = scope_root / category
     target_dir.mkdir(parents=True, exist_ok=True)
     saved_files: list[dict[str, Any]] = []
+    sidecars: list[str] = []
     for upload in files:
         if not upload.filename:
             continue
         ext = Path(upload.filename).suffix.lower()
+        if category == "audio" and ext == ".lab":
+            # 音素ラベル (VOICEPEAK の書き出し等)。同じ名前の音声の母音口パクに使う
+            # (app/speech_lipsync.py)。素材一覧には出さず、音声の横に置くだけ。
+            target = target_dir / safe_asset_filename(upload.filename)
+            target.unlink(missing_ok=True)
+            target.write_bytes(await upload.read())
+            sidecars.append(relative_to_root(target).replace("\\", "/"))
+            continue
         if ext not in extensions:
             raise ValueError(f"このカテゴリで許可されていない拡張子です: {ext}")
         target = target_dir / safe_asset_filename(upload.filename)
@@ -441,9 +453,18 @@ async def upload_asset_files(
         target.unlink(missing_ok=True)
         target.write_bytes(await upload.read())
         saved_files.append(file_metadata(target, scope_root))
-    if not saved_files:
+    if category == "audio":
+        # 音声だけを差し替えたとき、前の音声の LAB が残っていると口パクがずれる。
+        # 同じ回に LAB が来なかった音声は、同じ名前の古い LAB を片付ける (ゴミ箱でなく削除: 派生物なので)。
+        lab_stems = {Path(rel).stem for rel in sidecars}
+        for meta in saved_files:
+            stem = Path(str(meta.get("name") or "")).stem
+            stale = target_dir / f"{stem}.lab"
+            if stem and stem not in lab_stems and stale.is_file():
+                stale.unlink(missing_ok=True)
+    if not saved_files and not sidecars:
         raise ValueError("有効なファイルがアップロードされませんでした")
-    return {"saved": saved_files}
+    return {"saved": saved_files, "sidecars": sidecars}
 
 
 
@@ -2500,6 +2521,114 @@ async def post_character_thumbnail(
     return {"ok": True, "thumb": relative_to_root(target_path).replace("\\", "/")}
 
 
+def _head_rig_character_dir(asset_root: str) -> Path:
+    rel_path = (asset_root or "").strip().replace("\\", "/")
+    if not rel_path:
+        raise HTTPException(status_code=400, detail="assetRoot が必要です")
+    candidate = resolve_root_rel(rel_path).resolve()
+    if not is_inside_allowed_roots(candidate):
+        raise HTTPException(status_code=400, detail="許可されていないパスです")
+    if not candidate.exists() or not candidate.is_dir() or not (candidate / "character_manifest.json").exists():
+        raise HTTPException(status_code=404, detail="キャラクターが見つかりません")
+    return candidate
+
+
+def _head_rig_reference_images(character_dir: Path, manifest_data: dict[str, Any]) -> tuple[Any, Any]:
+    """推定に使う (頭の土台, 開いた目) の画像。無ければ None。"""
+    rig = normalize_head_rig(manifest_data.get("headRig"))
+    head_img = None
+    head_path = (rig.get("head") or {}).get("path")
+    if head_path:
+        try:
+            with Image.open(resolve_root_rel(head_path)) as src:
+                head_img = src.convert("RGBA")
+        except OSError:
+            head_img = None
+    eye_img = None
+    eyes = manifest_data.get("eyes") or []
+    eye_entry = next((e for e in eyes if (e.get("flags") or {}).get("blinkOpen")), eyes[0] if eyes else None)
+    if eye_entry and eye_entry.get("path"):
+        try:
+            with Image.open(resolve_root_rel(eye_entry["path"])) as src:
+                eye_img = src.convert("RGBA")
+        except OSError:
+            eye_img = None
+    return head_img, eye_img
+
+
+@app.post("/api/characters/head-rig/head-image")
+async def post_character_head_rig_image(
+    asset_root: str = Form(...),
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    """頭部リグの頭の土台画像 (顔・耳・鼻など、ベースと同じキャンバスサイズ) を差し替える。
+
+    PSD インポータを使わずに頭部リグを設定する経路。座標パラメータが無ければ推定して入れる。
+    """
+    character_dir = _head_rig_character_dir(asset_root)
+    if not file or not file.filename:
+        raise HTTPException(status_code=400, detail="画像を選択してください")
+    if Path(file.filename).suffix.lower() not in {".png", ".webp", ".avif"}:
+        raise HTTPException(status_code=400, detail="透過付きの PNG / WebP / AVIF を選択してください")
+    manifest_path = character_dir / "character_manifest.json"
+    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw = await file.read()
+    try:
+        with Image.open(io.BytesIO(raw)) as image:
+            image.load()
+            head_img = image.convert("RGBA")
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"画像を読めませんでした: {exc}") from exc
+    # ベースと同じキャンバスサイズでないと位置がずれる。
+    bases = manifest_data.get("bases") or []
+    if bases and bases[0].get("path"):
+        try:
+            with Image.open(resolve_root_rel(bases[0]["path"])) as base_img:
+                base_size = base_img.size
+        except OSError:
+            base_size = None
+        if base_size and base_size != head_img.size:
+            raise HTTPException(
+                status_code=400,
+                detail=f"ベースと同じ大きさの画像にしてください (ベース {base_size[0]}×{base_size[1]}、選んだ画像 {head_img.size[0]}×{head_img.size[1]})",
+            )
+    rig_dir = character_dir / "head_rig"
+    rig_dir.mkdir(parents=True, exist_ok=True)
+    for old in rig_dir.glob("head.*"):
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    target = rig_dir / "head.png"
+    head_img.save(target)
+    rig = normalize_head_rig(manifest_data.get("headRig")) or {"enabled": True, "frontRole": "body", "params": {}}
+    rig["head"] = {"path": relative_to_root(target).replace("\\", "/")}
+    params = dict(rig.get("params") or {})
+    if not all(key in params for key in ("cx", "cy", "rx", "ry", "neckX", "neckY")):
+        _, eye_img = _head_rig_reference_images(character_dir, manifest_data)
+        params = {**estimate_head_rig_params(head_img, eye_img), **params}
+    rig["params"] = params
+    manifest_data["headRig"] = normalize_head_rig(rig)
+    manifest_path.write_text(json.dumps(manifest_data, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        from .scenario import refresh_import_manifest_for_character as _refresh_import_manifest
+        _refresh_import_manifest(character_dir, manifest_data)
+    except Exception as exc:  # noqa: BLE001
+        app_logger("head-rig").warning("import_manifest.yml の更新に失敗: %s", exc)
+    return {"ok": True, "headRig": manifest_data["headRig"]}
+
+
+@app.post("/api/characters/head-rig/estimate")
+def post_character_head_rig_estimate(payload: dict[str, Any]) -> dict[str, Any]:
+    """頭の土台画像と開いた目の画像から、頭の範囲・支点・かしげの初期値を推定して返す (保存はしない)。"""
+    character_dir = _head_rig_character_dir(str(payload.get("assetRoot") or ""))
+    manifest_data = json.loads((character_dir / "character_manifest.json").read_text(encoding="utf-8"))
+    head_img, eye_img = _head_rig_reference_images(character_dir, manifest_data)
+    if head_img is None:
+        raise HTTPException(status_code=400, detail="頭の土台画像がありません")
+    return {"params": estimate_head_rig_params(head_img, eye_img)}
+
+
 @app.delete("/api/assets/character-thumbnail")
 def delete_character_thumbnail(payload: dict[str, Any]) -> dict[str, Any]:
     rel_path = str(payload.get("assetRoot") or "").strip().replace("\\", "/")
@@ -2695,7 +2824,42 @@ def _build_preview_visualizer(
                 break
     if target_scene is None or target_cut is None:
         return None
-    viz_spec = target_scene.get("visualizer") or {}
+    # 重ねがけ: 1 枚目を本体、2 枚目以降を stack に入れる (後ろほど手前)。無効・不明な
+    # ものは飛ばすので、1 枚目が無効なら次の有効なものが本体になる。
+    layers: list[dict[str, Any]] = []
+    for viz_spec in visualizer_layer_specs(target_scene.get("visualizer")):
+        layer_payload = _build_visualizer_layer_payload(
+            viz_spec,
+            ctx=ctx,
+            manifest=manifest,
+            target_scene=target_scene,
+            target_cut=target_cut,
+            cut_duration=cut_duration,
+            cache_url=cache_url,
+            allow_source_build=allow_source_build,
+        )
+        if layer_payload is not None:
+            layers.append(layer_payload)
+    if not layers:
+        return None
+    primary, *stack = layers
+    if stack:
+        primary["stack"] = stack
+    return primary
+
+
+def _build_visualizer_layer_payload(
+    viz_spec: dict[str, Any],
+    *,
+    ctx: ProjectContext,
+    manifest: dict[str, Any],
+    target_scene: dict[str, Any],
+    target_cut: dict[str, Any],
+    cut_duration: float,
+    cache_url: Callable[[str], str],
+    allow_source_build: bool,
+) -> dict[str, Any] | None:
+    """ビジュアライザ 1 枚ぶんの scene-bundle payload。無効 / 不明なプラグインは None。"""
     if not viz_spec.get("enabled"):
         return None
     plugin_key = str(viz_spec.get("pluginKey") or "").strip()
@@ -2753,6 +2917,16 @@ def _build_preview_visualizer(
         if "offset" in meta:
             entry["offset"] = meta["offset"]
         streams_url[name] = entry
+    gl_static: dict[str, Any] = {}
+    if plugin_info.gl_static_data is not None:
+        try:
+            static_raw = plugin_info.gl_static_data(
+                visualizer_plugins.merge_params(plugin_info, user_params), ctx,
+            )
+            if isinstance(static_raw, dict):
+                gl_static = static_raw
+        except Exception as exc:  # noqa: BLE001
+            app_logger("visualizer").warning("plugin %s gl_static_data raised: %s", plugin_key, exc)
     return {
         "pluginKey": plugin_key,
         "layer": layer,
@@ -2766,6 +2940,7 @@ def _build_preview_visualizer(
             "version": plugin_info.gl_version,
             "params": user_params,
             "streams": streams_url,
+            "static": gl_static,
         },
     }
 
@@ -2785,10 +2960,28 @@ def _bgm_bed_offset_sec(
     それを優先 (保存 debounce 中でも正しい)、無ければディスクの scenario から数える。
     """
     from .scenario import _normalize_bed_scope
+
+    if _normalize_bed_scope(bed_source.get("bedScope"), bed_source.get("projectSettings")).get("bgm") != "project":
+        return 0.0
+    return _scene_start_sec_for_cut(
+        scene_override=scene_override, scenario=scenario, cut_id=cut_id,
+    )
+
+
+def _scene_start_sec_for_cut(
+    *,
+    scene_override: dict[str, Any] | None,
+    scenario: dict[str, Any] | None,
+    cut_id: str,
+) -> float:
+    """カットが属するシーンの、プロジェクト (書き出し映像) 内での開始秒。
+
+    live state の ``sceneStartFrame`` があればそれを優先 (保存 debounce 中でも正しい)、
+    無ければディスクの scenario から数える。ビジュアライザの ``timelineOffsetSec``
+    (タイムラインのルーラーと同じ絶対時刻で動くプラグイン用) にも使う。
+    """
     from .v2_export import scene_start_sec_in_project
 
-    if _normalize_bed_scope(bed_source.get("bedScope")).get("bgm") != "project":
-        return 0.0
     if scene_override is not None and scene_override.get("sceneStartFrame") is not None:
         try:
             return max(0, int(scene_override.get("sceneStartFrame"))) / 24.0
@@ -2983,6 +3176,30 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
             return resolve_root_rel(str(rel)).stat().st_mtime_ns
         except OSError:
             return None
+    # 頭部リグ (キャラ定義 headRig、アドバンスド)。有効なキャラだけ頭と体を別の板に焼く。
+    def _head_rig_for_state(char_state_any: dict[str, Any]) -> dict[str, Any] | None:
+        def_id = str(char_state_any.get("characterId") or "")
+        rig = next(
+            (
+                item.get("headRig") or {}
+                for item in (manifest.get("characters") or [])
+                if isinstance(item, dict) and str(item.get("id") or "") == def_id
+            ),
+            {},
+        )
+        return rig if head_rig_is_active(rig) else None
+
+    def _deform_for_state(char_state_any: dict[str, Any]) -> dict[str, Any]:
+        def_id = str(char_state_any.get("characterId") or "")
+        return next(
+            (
+                item.get("deform") or {}
+                for item in (manifest.get("characters") or [])
+                if isinstance(item, dict) and str(item.get("id") or "") == def_id
+            ),
+            {},
+        )
+
     char_layers_for_token: list[dict[str, Any]] = []
     for character_request in request.characters:
         if not character_request.show_character:
@@ -2995,6 +3212,7 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
             None,
         ) or {"characterId": ""}
         layers_for_token = animation_layers(manifest, char_state_for_token)
+        rig_for_token = _head_rig_for_state(char_state_for_token)
         # bake_preview_layers が読む全パスの mtime を入れる。eye/mouth variant に
         # 加えて base/cheek/bangs/back_hair/fronts も含めないと、たとえば base を
         # 差し替えただけのケースで token が変わらず under_<token>.png が古いまま。
@@ -3013,6 +3231,7 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
             layers_for_token.get("mouth_mid"),
             layers_for_token.get("mouth_open"),
             *(layers_for_token.get(f"mouth_{v}") for v in MOUTH_VOWEL_FLAGS),
+            (rig_for_token or {}).get("head", {}).get("path"),
         ):
             if path:
                 layer_mtimes[str(path)] = _mtime_ns_for(path)
@@ -3033,6 +3252,12 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
                 if layers_for_token.get(f"mouth_{v}")
             },
             "mtimes": layer_mtimes,
+            # 頭部リグの有無・頭の土台・前面の役割で焼き分けが変わる。
+            "headRig": (
+                {"head": rig_for_token["head"]["path"], "frontRole": rig_for_token.get("frontRole")}
+                if rig_for_token else None
+            ),            # 髪だけに効かせる揺れピンがあると、前髪・後ろ髪を別の板に焼く。
+            "hairSplit": deform_needs_hair_split(_deform_for_state(char_state_for_token)),
         })
     _t_tok0 = _perf()
     token = _stable_payload_token(
@@ -3069,6 +3294,7 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
         _layout_ms_acc += (_perf() - _t_lay0) * 1000.0
 
     speaker_id = request.speaker_character_id
+    co_speaker_ids = set(request.co_speaker_ids or [])
     characters_payload = []
     _t_chars0 = _perf()
     for character_request in request.characters:
@@ -3082,18 +3308,16 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
             None,
         ) or {"characterId": ""}
         layers_meta = animation_layers(manifest, char_state)
-        _char_def_id = str(char_state.get("characterId") or "")
-        char_deform = next(
-            (
-                item.get("deform") or {}
-                for item in (manifest.get("characters") or [])
-                if isinstance(item, dict) and str(item.get("id") or "") == _char_def_id
-            ),
-            {},
-        )
+        char_deform = _deform_for_state(char_state)
+        hair_split = deform_needs_hair_split(char_deform)
         # blink_eligible=False (= カット選択 eye が blinkOpen フラグなし) のときは
         # half/closed を焼かず None にする (skip baking)。eye_open は常に「カット
         # 選択の目」(= state["eye"]) をそのまま texture 化する。
+        char_head_rig = _head_rig_for_state(char_state)
+        head_rig_bake = (
+            {"headPath": char_head_rig["head"]["path"], "frontRole": char_head_rig.get("frontRole")}
+            if char_head_rig else None
+        )
         blink_eligible = bool(layers_meta.get("blink_eligible"))
         eye_variants = {
             "open": layers_meta.get("eye_open"),
@@ -3115,7 +3339,12 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
         # speaker_id が空 (= 話者未指定) の場合、誰も「非話者」扱いにせず dim を
         # かけない。話者キャラ削除直後など speakerCharacterId が一時的に空になる
         # 状況で、残りキャラが一斉にグレーアウトするのを防ぐ。
-        is_speaker = (not speaker_id) or character_request.id == speaker_id
+        # 同時に話すキャラ (cut.coSpeakers) も話者として扱う (暗くしない)。
+        is_speaker = (
+            (not speaker_id)
+            or character_request.id == speaker_id
+            or character_request.id in co_speaker_ids
+        )
         char_safe = _preview_layer_safe_id(character_request.id) or "char"
         base_prefix = f"{token}_{char_safe}"
 
@@ -3136,6 +3365,11 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
         #   これにより層エディタで flag を増やした直後の cut でも、不足ファイルが
         #   検出されて bake が走る。
         cache_check_suffixes = ["under", "mouth_default"]
+        if head_rig_bake:
+            cache_check_suffixes.append("rig_head_under")
+        if hair_split:
+            # 前髪・後ろ髪が無いキャラもあるので、焼いた印のファイルで判定する。
+            cache_check_suffixes.append("hair_done")
         for variant_key, suffix in (
             ("eye_half", "eye_half"),
             ("eye_closed", "eye_closed"),
@@ -3174,6 +3408,18 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
             for _vowel in MOUTH_VOWEL_FLAGS:
                 if layers_meta.get(f"mouth_{_vowel}"):
                     mouth_urls[_vowel] = url_or_none(f"mouth_{_vowel}")
+            rig_urls = (
+                {
+                    "backHair": url_or_none("rig_back_hair"),
+                    "headUnder": url_or_none("rig_head_under"),
+                    "headOver": url_or_none("rig_head_over"),
+                }
+                if head_rig_bake else None
+            )
+            hair_urls = (
+                {"backHair": url_or_none("hair_back"), "bangs": url_or_none("hair_bangs")}
+                if hair_split else None
+            )
             _t_bake0 = _perf()
             with Image.open(preview_root / f"{base_prefix}_under.png") as img:
                 layer_w, layer_h = img.size
@@ -3188,6 +3434,8 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
                 mouth_variants,
                 is_speaker,
                 request.inactive_character_opacity,
+                head_rig=head_rig_bake,
+                hair_split=hair_split,
             )
             _bake_ms_acc += (_perf() - _t_bake0) * 1000.0
 
@@ -3249,6 +3497,24 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
                 key: save_layer(image, f"mouth_{key}")
                 for key, image in baked["mouths"].items()
             }
+            rig_baked = baked.get("rig")
+            rig_urls = (
+                {
+                    "backHair": save_layer(rig_baked["backHair"], "rig_back_hair"),
+                    "headUnder": save_layer(rig_baked["headUnder"], "rig_head_under"),
+                    "headOver": save_layer(rig_baked["headOver"], "rig_head_over"),
+                }
+                if rig_baked else None
+            )
+            hair_baked = baked.get("hair")
+            hair_urls = None
+            if hair_split:
+                hair_urls = {
+                    "backHair": save_layer((hair_baked or {}).get("backHair"), "hair_back"),
+                    "bangs": save_layer((hair_baked or {}).get("bangs"), "hair_bangs"),
+                }
+                # 焼いた印 (中身は空の 1px)。髪が無いキャラでもキャッシュ判定できるように。
+                save_layer(Image.new("RGBA", (1, 1), (0, 0, 0, 0)), "hair_done")
             # mouth_default が closed/mid/open のいずれかと同じパスのときは、
             # bake_preview_layers が同じ Image を返すケースもあるが、save_layer は
             # 個別ファイルとして保存する (token + suffix で URL が一意)。
@@ -3333,6 +3599,22 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
                 # 雷・光の筋 (キャラの特殊効果 Phase B、None = 無し)。effects/char-sparks.js
                 "lightning": getattr(character_request, "lightning", None),
                 "streaks": getattr(character_request, "streaks", None),
+                # 光の登場・退場 (None = 無し)。effects/light-transition.js
+                "lightTransition": getattr(character_request, "light_transition", None),
+                # 頭部リグ (アドバンスド)。有効なキャラだけ、パラメータと頭・後ろ髪の板の URL を載せる。
+                # rigUrls があるとき underUrl はベース (首から下) だけ、overUrl は体役の前面だけ。
+                "headRig": (
+                    {"params": char_head_rig.get("params") or {}, "frontRole": char_head_rig.get("frontRole")}
+                    if char_head_rig and rig_urls else None
+                ),
+                "rigUrls": rig_urls if char_head_rig else None,
+                # 髪だけ揺らす揺れピンがあるキャラは、前髪・後ろ髪を別の板にする (character_deform.py)。
+                # hairUrls があるとき underUrl / overUrl / 頭の板には前髪 (と、リグなしなら後ろ髪) が入っていない。
+                "hairUrls": hair_urls,
+                # 前髪の板を目の下に置くか (hairUrls のときだけ使う)。
+                "eyeAboveBangs": bool(character_request.eye_above_bangs),
+                # 頭の動き (カット側、None = 既定)。
+                "head": getattr(character_request, "head", None),
             }
         )
 
@@ -3370,6 +3652,16 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
         override_cut=target_cut_for_lookup if scene_override is not None else None,
         allow_source_build=allow_viz_source_build,
     )
+    if visualizer_payload is not None:
+        # シーンのプロジェクト内開始秒。cutStartSec (シーンローカル) に足すと
+        # タイムラインのルーラーと同じ絶対時刻になる (comment_feed の切り替え表など)。
+        timeline_offset_sec = round(_scene_start_sec_for_cut(
+            scene_override=scene_override,
+            scenario=scenario_for_bed_offset,
+            cut_id=cut_id_for_lookup or cut_id,
+        ), 6)
+        for viz_layer in (visualizer_payload, *visualizer_payload.get("stack", [])):
+            viz_layer["timelineOffsetSec"] = timeline_offset_sec
     _timing_ms["viz"] = (_perf() - _t_viz0) * 1000.0
 
     background_payload: dict[str, Any] = {
@@ -3526,8 +3818,13 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
                             "NFC", str(state_item.get("characterId") or "")
                         ))
                     )
+                # 同時に話すキャラは bundle の payload (= 編集中の live 値) を正とする。
+                # ディスクの cut は自動保存の debounce 中だと 1 操作前のまま。
+                lip_cut = target_cut_for_lookup
+                if "coSpeakers" in payload:
+                    lip_cut = {**target_cut_for_lookup, "coSpeakers": payload.get("coSpeakers")}
                 animation_timeline_payload["lipSyncByChar"] = compute_cut_lipsync_by_char(
-                    cut=target_cut_for_lookup,
+                    cut=lip_cut,
                     scene=target_scene_for_lookup or {},
                     characters=char_pairs,
                     speaker_id=str(speaker_id or ""),
@@ -3708,7 +4005,7 @@ def post_project_lipsync_midi_check(project_id: str, payload: dict[str, Any]) ->
 
     out_tracks = []
     for entry in midi_cfg.get("tracks") or []:
-        segments = midi_lipsync.track_segments(song, int(entry["index"]))
+        segments = midi_lipsync.track_segments(song, int(entry["index"]), language=entry.get("language"))
         assignments = []
         for cid in entry.get("characterIds") or []:
             if cid not in ref_db:

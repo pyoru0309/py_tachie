@@ -259,6 +259,8 @@
       
         
       
+        
+      
     
     
     
@@ -459,6 +461,34 @@
     
   
     体の一部を動かす（伸縮・揺れピン）
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/head-rig/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    頭を動かす（頭部リグ・アドバンスド）
   
 
     
@@ -1620,6 +1650,10 @@
 <td>BGM 配列。<code>volume</code> / <code>trimStartSec</code> / <code>fadeInSec</code> / <code>fadeOutSec</code> / <code>useForLipSync</code> / <code>lipSyncCharacterIds</code> / <code>lipSyncMidi</code> / <code>loop</code> を持つ</td>
 </tr>
 <tr>
+<td><code>visualizer</code></td>
+<td>ビジュアライザ。<code>enabled</code> / <code>pluginKey</code> / <code>audioTrackId</code> (BGM の <code>src</code>) / <code>layer</code> (<code>below_bg</code> / <code>above_bg</code> / <code>above_chars</code> / <code>above_fg</code>) / <code>params</code>。重ねがけの 2 枚目以降は <code>extraLayers</code> に同じ形の配列で入る (最大 7、後ろほど手前)。<strong>1 枚だけのときは <code>extraLayers</code> を出力しない</strong></td>
+</tr>
+<tr>
 <td><code>soundEffects</code></td>
 <td>効果音配列。<code>{ id, src, startFrame, durationFrame, loop, fadeInSec, fadeOutSec, audioOffsetSec, volume, linkedCutId }</code> を持つ。詳細は下記</td>
 </tr>
@@ -1657,11 +1691,11 @@
 </span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span><span class="nt">&quot;offsetMs&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">-120</span><span class="p">,</span>
 </span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">  </span><span class="nt">&quot;tracks&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 </span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;index&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;characterIds&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;maki&quot;</span><span class="p">]</span><span class="w"> </span><span class="p">},</span>
-</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;index&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;characterIds&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;moca&quot;</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;index&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;characterIds&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;moca&quot;</span><span class="p">],</span><span class="w"> </span><span class="nt">&quot;language&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;en&quot;</span><span class="w"> </span><span class="p">}</span>
 </span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">  </span><span class="p">]</span>
 </span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="p">}</span>
 </span></code></pre></div>
-<p>MIDI の時刻はそのトラックの音源ファイルの時刻 (トリム・ループ込み) に対応し、<code>offsetMs</code> だけずらします (+ で遅らせる)。<code>tracks[].index</code> は MIDI ファイル内のトラック番号 (0 始まり)。MIDI に割り当てたキャラは、キャラ専用の口パク入力より MIDI が優先されます。カットに話者音声 (<code>cut.audio</code>) があれば、そのカットの話者はセリフ音声で口パクします。詳細は <a href="../../tutorials/singing-lipsync/">歌・デュエットの口パク</a>。<code>loop</code> を ON にするとシーン終端まで素材を繰り返し再生します (複数 BGM が ON でも排他ではなく、それぞれ独立にループ)。</p>
+<p>MIDI の時刻はそのトラックの音源ファイルの時刻 (トリム・ループ込み) に対応し、<code>offsetMs</code> だけずらします (+ で遅らせる)。<code>tracks[].index</code> は MIDI ファイル内のトラック番号 (0 始まり)。<code>tracks[].language</code> は歌詞の言語 (<code>ja</code> / <code>en</code>。省略時は歌詞から自動判定)。MIDI に割り当てたキャラは、キャラ専用の口パク入力より MIDI が優先されます。カットに話者音声 (<code>cut.audio</code>) があれば、そのカットの話者はセリフ音声で口パクします。詳細は <a href="../../tutorials/singing-lipsync/">歌・デュエットの口パク</a>。<code>loop</code> を ON にするとシーン終端まで素材を繰り返し再生します (複数 BGM が ON でも排他ではなく、それぞれ独立にループ)。</p>
 <p><code>soundEffects[]</code> はシーン中の任意位置に置ける効果音で、<code>startFrame</code> から <code>durationFrame</code> フレームだけ再生されます。<code>durationFrame=0</code> はアセット末尾までの自然終了。<code>loop=true</code> で素材長 &lt; 区間長のとき素材を繰り返し、<code>audioOffsetSec</code> で素材内の頭出し位置 (= 素材の途中から鳴らす) を指定できます。<code>fadeInSec</code> / <code>fadeOutSec</code> は区間全体の先頭と末尾にだけ掛かります (= ループ反復の境目には掛けない)。同じ時刻に複数の効果音を重ねることもできます。書き出しでは <code>adelay</code> + <code>volume</code> + <code>atrim</code> で <code>amix</code> に合流します。</p>
 <h3 id="videolayers">videoLayers<a class="headerlink" href="#videolayers" title="Permanent link">&para;</a></h3>
 <p><code>scene.videoLayers[]</code> は <code>scene.videoTrack</code> (背景動画) と違い、シーン中の任意区間に置ける短いクリップを表します。フェード / 配置 / 拡縮 / z 位置 (キャラの前 or 後ろ) を指定でき、書き出しでは GL plane として焼き、音声は ffmpeg amix に合流します。</p>
@@ -1734,8 +1768,11 @@
 </span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>  &quot;audioDelaySec&quot;: 0,
 </span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>  &quot;transition&quot;: { &quot;type&quot;: &quot;crossfade&quot;, &quot;durationFrame&quot;: 12 },
 </span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>  &quot;speakerCharacterId&quot;: &quot;character_1&quot;,
-</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>  &quot;state&quot;: { /* ... */ }
-</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>}
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>  &quot;coSpeakers&quot;: [
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>    { &quot;characterId&quot;: &quot;character_2&quot;, &quot;audio&quot;: &quot;projects/default/assets/audio/voice2.wav&quot;, &quot;audioDelaySec&quot;: 0.5 }
+</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>  ],
+</span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a>  &quot;state&quot;: { /* ... */ }
+</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a>}
 </span></code></pre></div>
 <table>
 <thead>
@@ -1763,7 +1800,7 @@
 </tr>
 <tr>
 <td><code>audioDelaySec</code></td>
-<td>発話ディレイ (秒)。話者音声 (<code>audio</code>) を冒頭から遅らせて鳴らす。既定 <code>0</code>。カット尺を越える値はクランプ。preview / export 共通</td>
+<td>発話ディレイ (秒)。話者音声 (<code>audio</code>) を冒頭から遅らせて鳴らす。既定 <code>0</code>。カット尺を越える値はクランプ。<strong>マイナス</strong> (下限 <code>-10</code>) は声の頭を詰める = 音声をその秒数ぶん途中から鳴らす。preview / export / 口パク共通</td>
 </tr>
 <tr>
 <td><code>transition</code></td>
@@ -1772,6 +1809,10 @@
 <tr>
 <td><code>speakerCharacterId</code></td>
 <td>話者キャラクターのカット内 ID</td>
+</tr>
+<tr>
+<td><code>coSpeakers</code></td>
+<td>同時に話すキャラ (最大 8)。<code>characterId</code> (カット内 ID) / <code>audio</code> (そのキャラの声。空なら声なし) / <code>audioDelaySec</code> (そのキャラの声だけの発話ディレイ。マイナスで声の頭を詰める)。声は話者音声に重ねて mux し、口パクはそれぞれの声 (同名 <code>.lab</code> があれば母音) で動く。非話者として暗くせず、話者名は「・」でつなぐ。セリフ本文・字幕はメインの話者のまま。メインの話者と同じキャラ・カットに居ないキャラの項目は無視。<strong>居ないカットではキーを出力しない</strong></td>
 </tr>
 <tr>
 <td><code>state</code></td>
@@ -1952,7 +1993,7 @@
 </tr>
 </tbody>
 </table>
-<p>補間はカット先頭 (<code>t = 0</code>) からカット末尾 (<code>t = 1</code>) まで。適用対象は <strong>背景画像・背景動画・前景・キャラクター・動画レイヤー・ビジュアライザー</strong> で、セリフ枠・テロップ・背景色の塗りつぶしは対象外 (画面に固定されます)。</p>
+<p>補間はカット先頭 (<code>t = 0</code>) からカット末尾 (<code>t = 1</code>) まで。適用対象は <strong>背景画像・背景動画・前景・キャラクター・動画レイヤー・ビジュアライザー</strong> (画面固定を宣言したビジュアライザ = コメント欄・ローディング画面・エンドロールを除く) で、セリフ枠・テロップ・背景色の塗りつぶしは対象外 (画面に固定されます)。</p>
 <h2 id="_5">キャラクター状態<a class="headerlink" href="#_5" title="Permanent link">&para;</a></h2>
 <div class="language-json highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="p">{</span>
 </span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;character_1&quot;</span><span class="p">,</span>
@@ -2056,6 +2097,10 @@
 <td>光の筋 (キャラの特殊効果、2026-10 追加)。<code>{ "enabled": true, "color", "count" (1〜60), "length" (px), "width" (px), "speed" (px/秒), "spread" (キャラの幅に対する倍率), "front" (0〜1), "when", "fadeSec" }</code>。無効 / 未設定は <code>null</code></td>
 </tr>
 <tr>
+<td><code>lightTransition</code></td>
+<td>光の登場・退場 (光の粒で集まる / 飛び散る、2026-12 追加)。<code>{ "in": { "enabled", "startSec", "gatherSec", "holdSec", "revealSec" }, "out": { "enabled", "glowSec", "scatterSec", "endMarginSec" }, "color", "core", "shade" (0〜1), "intensity" (0〜3), "halo" (0〜2), "density" (0.2〜3), "particleSize" (px), "spread" (キャラの高さに対する倍率), "direction" ("radial" / "up" / "down" / "left" / "right" / "swirl"), "order" ("random" / "top" / "bottom" / "center" / "edge"), "seed" }</code>。退場はカット終了から逆算。登場も退場も無効 / 未設定は <code>null</code></td>
+</tr>
+<tr>
 <td><code>crop</code></td>
 <td>マルチキャラレイアウト用の矩形クリップ <code>{ x, y, width, height }</code> (1920×1080 絶対座標)。<code>null</code> / 未設定なら全画面表示</td>
 </tr>
@@ -2123,12 +2168,13 @@
 </span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">    </span><span class="nt">&quot;stretch&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;anchorY&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.55</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;topY&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.18</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;volume&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.5</span><span class="w"> </span><span class="p">},</span>
 </span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">    </span><span class="nt">&quot;pins&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 </span><span id="__span-9-5"><a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">      </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;pin_1&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;kind&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;sway&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;x&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.22</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;y&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.3</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;radius&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.07</span><span class="p">,</span>
-</span><span id="__span-9-6"><a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">        </span><span class="nt">&quot;amount&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.15</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;angleDeg&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;periodSec&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">2.0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="w"> </span><span class="p">},</span>
-</span><span id="__span-9-7"><a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="w">      </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;pin_2&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;kind&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;fixed&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;x&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.5</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;y&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.13</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;radius&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.1</span><span class="p">,</span>
-</span><span id="__span-9-8"><a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="w">        </span><span class="nt">&quot;amount&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.15</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;angleDeg&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;periodSec&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">2.0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="w"> </span><span class="p">}</span>
-</span><span id="__span-9-9"><a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a><span class="w">    </span><span class="p">]</span>
-</span><span id="__span-9-10"><a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a><span class="w">  </span><span class="p">}</span>
-</span><span id="__span-9-11"><a id="__codelineno-9-11" name="__codelineno-9-11" href="#__codelineno-9-11"></a><span class="p">}</span>
+</span><span id="__span-9-6"><a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">        </span><span class="nt">&quot;amount&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.15</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;angleDeg&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;periodSec&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">2.0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="p">,</span>
+</span><span id="__span-9-7"><a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="w">        </span><span class="nt">&quot;target&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;bangs&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;style&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;wind&quot;</span><span class="w"> </span><span class="p">},</span>
+</span><span id="__span-9-8"><a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="w">      </span><span class="p">{</span><span class="w"> </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;pin_2&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;kind&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;fixed&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;x&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.5</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;y&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.13</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;radius&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.1</span><span class="p">,</span>
+</span><span id="__span-9-9"><a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a><span class="w">        </span><span class="nt">&quot;amount&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.15</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;angleDeg&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;periodSec&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">2.0</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;phase&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="w"> </span><span class="p">}</span>
+</span><span id="__span-9-10"><a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a><span class="w">    </span><span class="p">]</span>
+</span><span id="__span-9-11"><a id="__codelineno-9-11" name="__codelineno-9-11" href="#__codelineno-9-11"></a><span class="w">  </span><span class="p">}</span>
+</span><span id="__span-9-12"><a id="__codelineno-9-12" name="__codelineno-9-12" href="#__codelineno-9-12"></a><span class="p">}</span>
 </span></code></pre></div>
 <table>
 <thead>
@@ -2177,6 +2223,14 @@
 <tr>
 <td><code>pins[].phase</code></td>
 <td>位相 0〜1</td>
+</tr>
+<tr>
+<td><code>pins[].target</code></td>
+<td>効かせる板。省略 = <code>all</code> (全体) / <code>hair</code> (前髪 + 後ろ髪) / <code>bangs</code> (前髪) / <code>backHair</code> (後ろ髪)。<code>all</code> 以外のピンがあるキャラは、前髪・後ろ髪を体と別の板で描く</td>
+</tr>
+<tr>
+<td><code>pins[].style</code></td>
+<td>揺れ方。省略 = <code>sway</code> (往復) / <code>wind</code> (向きの側へ流れたまま、はためく)</td>
 </tr>
 </tbody>
 </table>

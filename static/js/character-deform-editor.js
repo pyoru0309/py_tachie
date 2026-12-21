@@ -10,6 +10,8 @@
 //   伸縮範囲: 基準線 (腰) / 上端 (首) の横線をドラッグ。deform.stretch (比率) に保存。
 //   揺れピン: 何も無い所をクリックで追加、ピンをドラッグで移動、選択中のピンのつまみで大きさ。
 //             Shift / ⌘ クリックで複数選択し、欄の値を選択中すべてに入れる。deform.pins (最大 16)。
+//             ピンごとに「効かせる所」(全体 / 髪 / 前髪 / 後ろ髪) と「揺れ方」(往復 / 風) を選べる。
+//             絵は 後ろ髪・ベース・前髪 を別の板で描き、本番と同じく髪が対象のピンは髪の板だけに効く。
 //
 // 表示: view = { zoom, cx, cy }。cx / cy は絵の中心を原点にした絵の px (表示の中心)。
 //   画面倍率 s = fitScale × zoom。ピンチ / Ctrl(⌘)+ホイールで拡大縮小、2 本指スクロール /
@@ -27,6 +29,7 @@ import {
   resolveSwayPins,
   applySwayPinsToMaterial,
   applySwayTimeToMaterials,
+  PIN_LAYER,
 } from "./renderer/effects/char-deform.js";
 
 const DEFAULT_STRETCH = { anchorY: 1, topY: null, volume: 0.5 };
@@ -37,6 +40,7 @@ const ZOOM_MAX = 16;
 const SWAY_COLOR_FALLBACK = "#3b82f6";
 const FIXED_COLOR = "#e5484d";
 const MIXED = "__mixed__";
+const PIN_TARGET_LABELS = { all: "全体", hair: "髪", bangs: "前髪", backHair: "後ろ髪" };
 
 const editor = {
   mode: "stretch",      // "stretch" | "pins"
@@ -47,7 +51,8 @@ const editor = {
   loaded: "",           // 読み込んだ時点の deform (JSON)。未保存の変更の判定用
   snapshot: null,       // 編集ダイアログを開いた時点の状態 (キャンセルで戻す)
   characterName: "",
-  image: null,          // 合成済みのキャラ絵 (offscreen canvas)
+  image: null,          // 合成済みのキャラ絵 (offscreen canvas、大きさの基準)
+  layers: [],           // [{ image, layer }] 後ろ髪 → ベース → 前髪 (layer = PIN_LAYER)
   imageState: "none",   // "loading" | "ready" | "failed" | "none"
   loadToken: 0,
   view: { zoom: 1, cx: 0, cy: 0 },
@@ -56,7 +61,7 @@ const editor = {
   animating: false,
   animStart: 0,
   rafId: 0,
-  gl: null,             // { renderer, scene, camera, mesh, material, texture, w, h }
+  gl: null,             // { renderer, scene, camera, planes: [{ mesh, material, texture, layer }], source, w, h }
   resizeObserver: null,
 };
 
@@ -89,25 +94,36 @@ function loadImage(url) {
   });
 }
 
-// 後ろ髪 → ベース → 前髪 を重ねた絵を作る (どれも同じキャンバスサイズの PNG/AVIF)。
+// 後ろ髪 → ベース → 前髪 を読み込み、重ねた絵 (大きさの基準・読み込み判定) と層ごとの絵を返す
+// (どれも同じキャンバスサイズの PNG/AVIF)。
 async function composeCharacterImage(character) {
   const pick = (list, id) => (list || []).find((item) => item.id === id) || (list || [])[0] || null;
   const defaults = character.defaults || {};
-  const layers = [
-    pick(character.backHairs),
-    pick(character.bases, defaults.baseId),
-    pick(character.bangs),
-  ].filter(Boolean);
-  const images = (await Promise.all(layers.map((item) => loadImage(layerUrl(item.path))))).filter(Boolean);
-  if (!images.length) return null;
-  const w = images[0].naturalWidth;
-  const h = images[0].naturalHeight;
+  const sources = [
+    { item: pick(character.backHairs), layer: PIN_LAYER.backHair },
+    { item: pick(character.bases, defaults.baseId), layer: PIN_LAYER.body },
+    // 頭部リグのキャラはベースが首から下だけなので、頭の土台も重ねる。
+    { item: character.headRig?.head?.path ? character.headRig.head : null, layer: PIN_LAYER.body },
+    { item: pick(character.bangs), layer: PIN_LAYER.bangs },
+  ].filter((src) => src.item);
+  const loaded = await Promise.all(sources.map(async (src) => ({ ...src, image: await loadImage(layerUrl(src.item.path)) })));
+  const found = loaded.filter((src) => src.image);
+  if (!found.length) return null;
+  const w = found[0].image.naturalWidth;
+  const h = found[0].image.naturalHeight;
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext("2d");
-  for (const img of images) ctx.drawImage(img, 0, 0, w, h);
-  return canvas;
+  const layers = found.map(({ image, layer }) => {
+    ctx.drawImage(image, 0, 0, w, h);
+    const one = document.createElement("canvas");
+    one.width = w;
+    one.height = h;
+    one.getContext("2d").drawImage(image, 0, 0, w, h);
+    return { image: one, layer };
+  });
+  return { image: canvas, layers };
 }
 
 // ---- 表示 (拡大縮小・移動) --------------------------------------------------
@@ -194,26 +210,31 @@ function ensureGl() {
       return null;
     }
     renderer.setClearColor(0x000000, 0);
-    editor.gl = { renderer, scene: new THREE.Scene(), camera: null, mesh: null, material: null, texture: null, w: 0, h: 0 };
+    editor.gl = { renderer, scene: new THREE.Scene(), camera: null, planes: [], source: null, w: 0, h: 0 };
   }
   const gl = editor.gl;
-  if (gl.texture?.image !== img) {
+  if (gl.source !== img) {
     // 絵が変わったら板を作り直す (板のサイズ = 絵のサイズ、ローカル座標の単位は絵の px)。
-    if (gl.mesh) {
-      gl.scene.remove(gl.mesh);
-      gl.mesh.geometry.dispose();
-      gl.material.dispose();
-      gl.texture.dispose();
+    for (const plane of gl.planes) {
+      gl.scene.remove(plane.mesh);
+      plane.mesh.geometry.dispose();
+      plane.material.dispose();
+      plane.texture.dispose();
     }
-    const texture = new THREE.CanvasTexture(img);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.flipY = false; // 本番 (texture-cache.js) と同じ: Y-down カメラと組み合わせる
-    const material = createCharacterMaterial(texture, null);
-    const mesh = new THREE.Mesh(createDeformablePlaneGeometry(img.width, img.height, true), material);
-    mesh.frustumCulled = false;
-    gl.scene.add(mesh);
+    const layers = editor.layers.length ? editor.layers : [{ image: img, layer: PIN_LAYER.body }];
+    gl.planes = layers.map(({ image, layer }, i) => {
+      const texture = new THREE.CanvasTexture(image);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.flipY = false; // 本番 (texture-cache.js) と同じ: Y-down カメラと組み合わせる
+      const material = createCharacterMaterial(texture, null);
+      const mesh = new THREE.Mesh(createDeformablePlaneGeometry(img.width, img.height, true), material);
+      mesh.frustumCulled = false;
+      mesh.renderOrder = i;
+      gl.scene.add(mesh);
+      return { mesh, material, texture, layer };
+    });
     gl.camera = new THREE.OrthographicCamera(-1, 1, -1, 1, -10, 10);
-    Object.assign(gl, { mesh, material, texture, w: img.width, h: img.height });
+    Object.assign(gl, { source: img, w: img.width, h: img.height });
   }
   return gl;
 }
@@ -233,9 +254,11 @@ function renderGl({ t = 0, stretchLift = 0, sway = false } = {}) {
   });
   gl.camera.updateProjectionMatrix();
   const region = resolveStretchRegion(editor.stretch, gl.h);
-  applyStretchToMaterials([gl.material], region, -stretchLift * gl.h);
-  applySwayPinsToMaterial(gl.material, resolveSwayPins(editor.pins, gl.w, gl.h));
-  applySwayTimeToMaterials([gl.material], t, sway ? 1 : 0);
+  const materials = gl.planes.map((plane) => plane.material);
+  applyStretchToMaterials(materials, region, -stretchLift * gl.h);
+  const pins = resolveSwayPins(editor.pins, gl.w, gl.h);
+  for (const plane of gl.planes) applySwayPinsToMaterial(plane.material, pins, { layer: plane.layer });
+  applySwayTimeToMaterials(materials, t, sway ? 1 : 0);
   gl.renderer.render(gl.scene, gl.camera);
 }
 
@@ -326,10 +349,12 @@ function drawPinsOverlay(ctx) {
       const len = Math.max(10, pin.amount * r);
       const dx = Math.cos(a) * len;
       const dy = Math.sin(a) * len;
+      const wind = pin.style === "wind";
       ctx.beginPath();
-      ctx.moveTo(cx - dx, cy - dy);
+      // 風 = 流れる向きへの片矢印 (中心から)、往復 = 両矢印
+      ctx.moveTo(wind ? cx : cx - dx, wind ? cy : cy - dy);
       ctx.lineTo(cx + dx, cy + dy);
-      for (const sgn of [1, -1]) {
+      for (const sgn of wind ? [1] : [1, -1]) {
         const tx = cx + sgn * dx;
         const ty = cy + sgn * dy;
         const back = a + (sgn > 0 ? Math.PI : 0);
@@ -339,6 +364,16 @@ function drawPinsOverlay(ctx) {
         ctx.lineTo(tx + Math.cos(back - 0.5) * 7, ty + Math.sin(back - 0.5) * 7);
       }
       ctx.stroke();
+    }
+    const tag = PIN_TARGET_LABELS[pin.target];
+    if (tag && pin.target !== "all") {
+      // 効かせる所 (髪だけ等) を中心の右下に小さく出す
+      ctx.font = "bold 11px sans-serif";
+      const tw = ctx.measureText(tag).width;
+      ctx.fillStyle = color;
+      ctx.fillRect(cx + 7, cy + 5, tw + 8, 15);
+      ctx.fillStyle = "#fff";
+      ctx.fillText(tag, cx + 11, cy + 16);
     }
     if (pin.id === editor.primaryId && selected) {
       // 大きさを変えるつまみ (円の右端)
@@ -400,11 +435,10 @@ function setField(el, value) {
   el.placeholder = value == null ? "混在" : "";
 }
 
-function syncKindSelect(pins) {
-  const select = elements.characterDeformPinKind;
+function syncSharedSelect(select, pins, read, fallback) {
   if (!select) return;
   select.querySelector(`option[value="${MIXED}"]`)?.remove();
-  const kind = sharedValue(pins, (pin) => pin.kind);
+  const kind = sharedValue(pins, read);
   if (kind == null) {
     // 同値の再選択で change が出ないので、混在中は先頭に「混在」を置いてそれを選ぶ。
     const opt = document.createElement("option");
@@ -413,7 +447,7 @@ function syncKindSelect(pins) {
     select.prepend(opt);
     select.value = MIXED;
   } else {
-    select.value = kind || "sway";
+    select.value = kind || fallback;
   }
 }
 
@@ -425,7 +459,9 @@ function syncPinInputs() {
       ? `選択中のピン（${pins.length} 本をまとめて変更）`
       : "選択中のピン";
   }
-  syncKindSelect(pins);
+  syncSharedSelect(elements.characterDeformPinKind, pins, (pin) => pin.kind, "sway");
+  syncSharedSelect(elements.characterDeformPinTarget, pins, (pin) => pin.target || "all", "all");
+  syncSharedSelect(elements.characterDeformPinStyle, pins, (pin) => pin.style || "sway", "sway");
   setField(elements.characterDeformPinRadius, sharedValue(pins, (pin) => pct(pin.radius)));
   setField(elements.characterDeformPinAmount, sharedValue(pins, (pin) => Math.round(pin.amount * 100)));
   setField(elements.characterDeformPinAngle, sharedValue(pins, (pin) => Math.round(pin.angleDeg)));
@@ -438,6 +474,7 @@ function syncPinInputs() {
     elements.characterDeformPinAngle,
     elements.characterDeformPinPeriod,
     elements.characterDeformPinPhase,
+    elements.characterDeformPinStyle,
     elements.characterDeformPinSpreadPhase,
   ]) {
     if (el) el.disabled = !pins.length || allFixed;
@@ -481,6 +518,8 @@ function clampPin(pin) {
   pin.angleDeg = Math.max(-360, Math.min(360, Number(pin.angleDeg) || 0));
   pin.periodSec = Math.max(0.2, Math.min(20, Number(pin.periodSec) || 2));
   pin.phase = clamp01(Number(pin.phase) || 0);
+  if (!(pin.target in PIN_TARGET_LABELS)) pin.target = "all";
+  if (pin.style !== "wind") pin.style = "sway";
 }
 
 // 選択中のピンすべてに同じ値を入れる (一括変更)。
@@ -513,6 +552,9 @@ function addPin(rx, ry) {
     amount: 0.15,
     angleDeg: 0,
     periodSec: 2,
+    target: elements.characterDeformPinAddTarget?.value in PIN_TARGET_LABELS
+      ? elements.characterDeformPinAddTarget.value : "all",
+    style: "sway",
     // ピンごとに位相を少しずつずらして、なびくように見せる。
     phase: Math.round(((n * 0.17) % 1) * 1000) / 1000,
   };
@@ -904,6 +946,16 @@ function bindEditorEvents() {
     if (value === MIXED) return;
     updateSelectedPins({ kind: value === "fixed" ? "fixed" : "sway" });
   });
+  elements.characterDeformPinTarget?.addEventListener("change", () => {
+    const value = elements.characterDeformPinTarget.value;
+    if (value === MIXED) return;
+    updateSelectedPins({ target: value });
+  });
+  elements.characterDeformPinStyle?.addEventListener("change", () => {
+    const value = elements.characterDeformPinStyle.value;
+    if (value === MIXED) return;
+    updateSelectedPins({ style: value === "wind" ? "wind" : "sway" });
+  });
   bindNumber(elements.characterDeformPinRadius, (v) => updateSelectedPins({ radius: v / 100 }));
   bindNumber(elements.characterDeformPinAmount, (v) => updateSelectedPins({ amount: v / 100 }));
   bindNumber(elements.characterDeformPinAngle, (v) => updateSelectedPins({ angleDeg: v }));
@@ -970,7 +1022,7 @@ export function loadCharacterDeformEditor(character) {
       volume: clamp01(Number(raw.volume ?? 0.5)),
     }
     : { ...DEFAULT_STRETCH };
-  editor.pins = (character?.deform?.pins || []).map((pin) => ({ ...pin }));
+  editor.pins = (character?.deform?.pins || []).map((pin) => ({ target: "all", style: "sway", ...pin }));
   selectOnly(editor.pins[0]?.id || null);
   editor.characterName = character?.name || character?.id || "";
   editor.loaded = JSON.stringify(collectCharacterDeform());
@@ -978,12 +1030,14 @@ export function loadCharacterDeformEditor(character) {
   updateSummary();
   const token = ++editor.loadToken;
   editor.image = null;
+  editor.layers = [];
   editor.imageState = character ? "loading" : "none";
   if (!character) return;
-  composeCharacterImage(character).then((image) => {
+  composeCharacterImage(character).then((composed) => {
     if (token !== editor.loadToken) return;
-    editor.image = image;
-    editor.imageState = image ? "ready" : "failed";
+    editor.image = composed?.image || null;
+    editor.layers = composed?.layers || [];
+    editor.imageState = composed ? "ready" : "failed";
     if (elements.characterDeformDialog?.open) fitView();
   });
 }
@@ -1012,6 +1066,9 @@ export function collectCharacterDeform() {
       angleDeg: Math.round(pin.angleDeg * 10) / 10,
       periodSec: Math.round(pin.periodSec * 100) / 100,
       phase: Math.round(pin.phase * 1000) / 1000,
+      // 既定 (全体・往復) は書かない (既存データを変えない)。
+      ...(pin.target && pin.target !== "all" ? { target: pin.target } : {}),
+      ...(pin.style === "wind" ? { style: "wind" } : {}),
     }));
   }
   return out;

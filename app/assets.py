@@ -828,6 +828,10 @@ def find_missing_asset_references(ctx: ProjectContext) -> list[dict[str, Any]]:
             audio = cut.get("audio")
             if isinstance(audio, str) and audio:
                 checks.append(("audio", audio))
+            for co_index, co in enumerate(cut.get("coSpeakers") or []):
+                co_audio = co.get("audio") if isinstance(co, dict) else None
+                if isinstance(co_audio, str) and co_audio:
+                    checks.append((f"coSpeakers[{co_index}].audio", co_audio))
             text_style = state.get("textStyle", {}) or {}
             overlay = text_style.get("boxOverlayImage")
             if isinstance(overlay, str) and overlay:

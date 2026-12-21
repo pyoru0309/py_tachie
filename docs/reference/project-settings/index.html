@@ -259,6 +259,8 @@
       
         
       
+        
+      
     
     
     
@@ -459,6 +461,34 @@
     
   
     体の一部を動かす（伸縮・揺れピン）
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/head-rig/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    頭を動かす（頭部リグ・アドバンスド）
   
 
     
@@ -1952,9 +1982,15 @@
 <td>0.0-0.45</td>
 <td>フレーム間の口形状変化をなめらかに</td>
 </tr>
+<tr>
+<td>口を閉じる感度</td>
+<td><code>0.5</code></td>
+<td>0.0-1.0</td>
+<td>歌唱判定 MIDI とセリフの LAB 口パクで、ま行・ん で閉じる長さと、言葉の間の短い無音で閉じるかどうか。大きいほどよく閉じ、<code>0</code> はほぼ閉じない (音量の口パクには影響しません)</td>
+</tr>
 </tbody>
 </table>
-<p>口パクは <code>speakerCharacterId</code> のキャラだけに適用されます。シーンの BGM のうち <code>useForLipSync</code> を ON にしたトラックがあれば、そちらが解析の入力になります。BGM ごとにキャラを割り当てた口パク入力・歌唱判定 MIDI は、話者以外のキャラも動かします (<a href="../../tutorials/singing-lipsync/">歌・デュエットの口パク</a>)。</p>
+<p>口パクは <code>speakerCharacterId</code> のキャラだけに適用されます。シーンの BGM のうち <code>useForLipSync</code> を ON にしたトラックがあれば、そちらが解析の入力になります。BGM ごとにキャラを割り当てた口パク入力・歌唱判定 MIDI は、話者以外のキャラも動かします (<a href="../../tutorials/singing-lipsync/">歌・デュエットの口パク</a>)。カットの音声と同じ名前の LAB (音素ラベル) があれば、そのカットの話者は母音の口形で口パクします (<a href="../../tutorials/voice-synthesis/#lab-lipsync">セリフを あいうえお で口パクさせる</a>)。</p>
 <h2 id="_14">フォント<a class="headerlink" href="#_14" title="Permanent link">&para;</a></h2>
 <p>フォントは共通の <code>assets/fonts/</code> とプロジェクト内の <code>assets/fonts/</code> から自動認識されます。対応拡張子は <code>.otf</code> と <code>.ttf</code>。</p>
 <h3 id="2026-05">認識のしくみ (2026-05 改修)<a class="headerlink" href="#2026-05" title="Permanent link">&para;</a></h3>

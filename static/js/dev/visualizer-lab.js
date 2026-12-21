@@ -504,6 +504,10 @@ function rebuildParamsForm(plugin) {
       // 中身は family が決まってから fillFontWeightSelector() で填め直す。
       // 初期は全 weight を入れておく (family 未指定時のフォールバック)。
       fillFontWeightSelector(input, "", initial);
+    } else if (spec.type === "text" || spec.type === "textarea") {
+      input = document.createElement(spec.type === "textarea" ? "textarea" : "input");
+      if (spec.type === "textarea") input.rows = Number(spec.rows) || 8;
+      input.value = String(initial ?? "");
     } else {
       // number: スライダー
       input = document.createElement("input");
@@ -521,7 +525,7 @@ function rebuildParamsForm(plugin) {
 
     input.addEventListener("input", () => {
       let v = input.value;
-      if (spec.type !== "color" && spec.type !== "select" && spec.type !== "font" && spec.type !== "font_weight") {
+      if (!["color", "select", "font", "font_weight", "text", "textarea"].includes(spec.type)) {
         v = Number(v);
       }
       state.paramsValues[spec.key] = v;

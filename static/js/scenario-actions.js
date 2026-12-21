@@ -3,6 +3,7 @@
 // loadCut / renderCutList / payload / scheduleScenarioSave / saveScenario が外部からも参照される。
 
 import { state } from "./state.js";
+import { normalizeAudioDelay } from "./co-speakers-core.js";
 import { elements } from "./elements.js";
 import { showToast, migrateInDialogToasts } from "./toast.js";
 import { recordHistory, flushCoalescedHistory } from "./history.js";
@@ -694,13 +695,15 @@ export function cutFromCurrent() {
     }),
     audio: elements.audio.value.trim(),
     // 発話ディレイ (秒): 話者音声を冒頭から遅らせる (cut 直下フィールド)。
-    audioDelaySec: (() => {
-      const raw = Number(elements.cutAudioDelayInput?.value);
-      if (Number.isFinite(raw) && raw > 0) return Math.round(raw * 1000) / 1000;
-      return 0;
-    })(),
+    // マイナスは声の頭を詰める (音声をその秒数ぶん途中から鳴らす)。
+    audioDelaySec: normalizeAudioDelay(elements.cutAudioDelayInput?.value),
     // R10: カット入りトランジション (cut 直下フィールド)。
     transition: collectCutTransitionFromControls(existing),
+    // 同時に話すキャラ (cut 直下)。専用の欄 (co-speakers.js) がカットを直接書き換えるので、
+    // ここでは既存値を引き継ぐだけ (作り直しで消さない)。
+    ...(Array.isArray(existing?.coSpeakers) && existing.coSpeakers.length
+      ? { coSpeakers: existing.coSpeakers.map((co) => ({ ...co })) }
+      : {}),
     state: { ...carriedFromExisting, ...payload() },
   };
 }
@@ -1154,8 +1157,8 @@ export async function loadCut(cut, options = {}) {
   }
   // 発話ディレイ (cut 直下フィールド) を演出タブへ反映。
   if (elements.cutAudioDelayInput) {
-    const ad = cut ? Math.max(0, Number(cut.audioDelaySec) || 0) : 0;
-    elements.cutAudioDelayInput.value = ad > 0 ? String(ad) : "0";
+    const ad = cut ? normalizeAudioDelay(cut.audioDelaySec) : 0;
+    elements.cutAudioDelayInput.value = ad ? String(ad) : "0";
   }
   if (elements.backgroundColorOpacity) {
     const raw = Number(data.backgroundColorOpacity);

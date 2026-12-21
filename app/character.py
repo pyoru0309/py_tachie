@@ -14,6 +14,7 @@ from fastapi import UploadFile
 from .assets import is_valid_image_file, safe_asset_filename, uploaded_category_path
 from .log_setup import app_logger
 from .character_deform import normalize_character_deform
+from .character_head_rig import normalize_head_rig
 from .manifest import scan_character_manifest
 from .paths import ASSETS_DIR, PROJECT_ROOT
 
@@ -101,6 +102,18 @@ def update_character_manifest_payload(payload: dict[str, Any], ctx: ProjectConte
             manifest["deform"] = deform
         else:
             manifest.pop("deform", None)
+
+    # 頭部リグ (アドバンスド)。payload に無ければ既存値を保つ。頭の土台画像のパスは
+    # 画面からは変えない (PSD 取り込み / 画像の指定 API が書く) ので、payload に無ければ引き継ぐ。
+    if "headRig" in payload:
+        incoming_rig = normalize_head_rig(payload.get("headRig"))
+        existing_head = (normalize_head_rig(manifest.get("headRig")).get("head")) or None
+        if incoming_rig and existing_head and not incoming_rig.get("head"):
+            incoming_rig["head"] = existing_head
+        if incoming_rig:
+            manifest["headRig"] = incoming_rig
+        else:
+            manifest.pop("headRig", None)
 
     manifest_path = character_dir / "character_manifest.json"
     with manifest_path.open("w", encoding="utf-8") as handle:

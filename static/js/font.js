@@ -102,6 +102,12 @@ export function resolveFontWeightCss(familyId, weightId) {
   return String(FONT_WEIGHT_CSS[actual] ?? 400);
 }
 
+// プロジェクトの既定書体 (文字設定の既定) の ID。未設定なら ""。
+export function projectDefaultFontId() {
+  const config = state.manifest?.config;
+  return String(config?.textDefaults?.fontFamily || config?.defaultFont || "");
+}
+
 export function fontFamilyCssStack(familyId) {
   const font = (state.manifest?.config?.fonts || []).find((item) => item.id === familyId);
   // 配列順: 指定フォント → 既知の日本語フォールバック → 汎用

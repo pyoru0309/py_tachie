@@ -90,6 +90,7 @@ import {
   stepPlayheadFrame,
   stepPlayheadFrames,
   seekPlayheadToStart,
+  seekPlayheadToSec,
   seekPlayheadToEnd,
   addTimelineLane,
   removeEmptyTimelineLane,
@@ -123,6 +124,7 @@ import {
   moveCharacter,
   replaceCharacterAcrossAllCuts,
   syncEffectFadeInputs,
+  syncLightTransitionInputs,
 } from "./character.js";
 import {
   bindPlayback,
@@ -171,6 +173,9 @@ import {
   bindDialog,
   commitSceneFromDialog,
   applySceneFieldsFromDialog,
+  addSceneVisualizerLayer,
+  onSceneVisualizerPluginChanged,
+  refreshSceneVisualizerLayerList,
   fillSceneDialog,
   addSceneBgmTrack,
   openSceneDialog,
@@ -292,6 +297,7 @@ import {
   flushPlayheadOnUnload,
 } from "./app-state.js";
 import { flushThumbnailOnUnload } from "./thumbnail.js";
+import { initCoSpeakers } from "./co-speakers.js";
 
 state.globalConfig = null;
 
@@ -1199,6 +1205,12 @@ function bindControls() {
     elements.characterBobStyle,
     elements.characterBobTarget,
     elements.characterSwayStrength,
+    elements.characterHeadIdle,
+    elements.characterHeadTalk,
+    elements.characterHeadYaw,
+    elements.characterHeadPitch,
+    elements.characterHeadRoll,
+    elements.characterHeadBody,
     elements.characterAuraEnabled,
     elements.characterAuraStyle,
     elements.characterAuraWhen,
@@ -1240,6 +1252,27 @@ function bindControls() {
     elements.characterStreaksSpeed,
     elements.characterStreaksSpread,
     elements.characterStreaksFront,
+    // 光の登場・退場
+    elements.characterLtInEnabled,
+    elements.characterLtInStart,
+    elements.characterLtInGather,
+    elements.characterLtInHold,
+    elements.characterLtInReveal,
+    elements.characterLtOutEnabled,
+    elements.characterLtOutGlow,
+    elements.characterLtOutScatter,
+    elements.characterLtOutEndMargin,
+    elements.characterLtColor,
+    elements.characterLtCore,
+    elements.characterLtIntensity,
+    elements.characterLtHalo,
+    elements.characterLtShade,
+    elements.characterLtDensity,
+    elements.characterLtParticleSize,
+    elements.characterLtSpread,
+    elements.characterLtDirection,
+    elements.characterLtOrder,
+    elements.characterLtSeed,
     elements.characterBobHold,
     elements.characterBobRate,
     elements.characterBobOnlyWhileSinging,
@@ -1564,8 +1597,13 @@ function bindControls() {
   }
   // ビジュアライザは select 変更でパラメータ UI が変わるので、apply → fillSceneDialog で再描画。
   // 副作用 (preview / save) は close 時にまとめて。
+  for (const el of [elements.sceneVisualizerEnabled, elements.sceneVisualizerLayer]) {
+    el?.addEventListener("change", refreshSceneVisualizerLayerList);
+  }
+  elements.sceneVisualizerAddButton?.addEventListener("click", addSceneVisualizerLayer);
   elements.sceneVisualizerPlugin?.addEventListener("change", () => {
     applySceneFieldsFromDialog();
+    onSceneVisualizerPluginChanged();
     fillSceneDialog();
   });
   // パラメータ入力 (動的生成) は event delegation で apply を呼ぶ。debounce 不要
@@ -1740,6 +1778,8 @@ function bindControls() {
     canvas: elements.livePreviewWebglCanvas,
     onChange: handleEditorChanged,
   });
+  // お芝居タブ「同時に話すキャラ」。カットを直接書き換え、確定は handleEditorChanged。
+  initCoSpeakers({ onChange: handleEditorChanged });
   elements.togglePreviewButton.addEventListener("click", () => {
     if (state.isPlaying) {
       stopPreviewPlayback();
@@ -1854,6 +1894,32 @@ function bindControls() {
   for (const el of [elements.characterAuraWhen, elements.characterLightningWhen, elements.characterStreaksWhen]) {
     el?.addEventListener("change", syncEffectFadeInputs);
   }
+  // 光の登場・退場: OFF の側の秒の欄を無効化し、登場と退場が重なるときは注意を出す。
+  for (const el of [
+    elements.characterLtInEnabled, elements.characterLtOutEnabled,
+    elements.characterLtInStart, elements.characterLtInGather, elements.characterLtInHold, elements.characterLtInReveal,
+    elements.characterLtOutGlow, elements.characterLtOutScatter, elements.characterLtOutEndMargin,
+  ]) {
+    el?.addEventListener("input", () => syncLightTransitionInputs());
+    el?.addEventListener("change", () => syncLightTransitionInputs());
+  }
+  // 「この効果だけ再生」: 登場があればカットの頭から、退場だけなら退場の 0.5 秒前から再生する。
+  elements.characterLtPreviewButton?.addEventListener("click", () => {
+    const cut = state.scenario?.cuts?.find((c) => c && c.id === state.selectedCutId);
+    if (!cut) return;
+    let offset = 0;
+    if (!elements.characterLtInEnabled?.checked && elements.characterLtOutEnabled?.checked) {
+      const read = (el) => Math.max(0, Number(el?.value) || 0);
+      const outLen = read(elements.characterLtOutGlow) + read(elements.characterLtOutScatter) + read(elements.characterLtOutEndMargin);
+      offset = Math.max(0, cutDurationSec(cut) - outLen - 0.5);
+    }
+    if (state.isPlaying) stopPreviewPlayback();
+    seekPlayheadToSec(cutStartSec(cut) + offset);
+    playPreviewPlayback().catch((error) => {
+      console.error(error);
+      stopPreviewPlayback();
+    });
+  });
 
   const COLOR_SWATCH_KEYS = [
     ["cutTextColor", "cutTextColorValue", "#ffffff"],
@@ -1866,6 +1932,8 @@ function bindControls() {
     ["characterAuraLineColor", "characterAuraLineColorValue", "#000000"],
     ["characterLightningColor", "characterLightningColorValue", "#7fd4ff"],
     ["characterStreaksColor", "characterStreaksColorValue", "#ffe14a"],
+    ["characterLtColor", "characterLtColorValue", "#8fe3ff"],
+    ["characterLtCore", "characterLtCoreValue", "#ffffff"],
     ["cutDialogueGlowColor", "cutDialogueGlowColorValue", "#ffffff"],
     ["cutDialogueDropShadowColor", "cutDialogueDropShadowColorValue", "#000000"],
     ["backgroundColor", "backgroundColorValue", "#000000"],

@@ -12,6 +12,7 @@ import yaml
 from PIL import Image
 
 from .character_deform import normalize_character_deform
+from .character_head_rig import head_rig_from_yaml, head_rig_to_yaml, normalize_head_rig
 from .log_setup import app_logger
 from .paths import CACHE_DIR
 from .utils import relative_to_root, slugify_project_id, resolve_root_rel
@@ -581,6 +582,8 @@ def parse_psd_importer_yaml(text: str) -> dict[str, Any]:
         "color": str(raw.get("color") or ""),
         # キャラ変形の場所 (伸縮範囲 / 揺れピン)。app/character_deform.py
         "deform": normalize_character_deform(raw.get("deform")),
+        # 頭部リグ (頭の土台にする PSD レイヤー + パラメータ)。app/character_head_rig.py
+        "headRig": head_rig_from_yaml(raw.get("headRig")),
     }
 
     for key, value in raw.items():
@@ -657,6 +660,9 @@ def serialize_psd_importer_yaml(data: dict[str, Any]) -> str:
     deform = normalize_character_deform(data.get("deform"))
     if deform:
         out["deform"] = deform
+    head_rig = head_rig_to_yaml(data.get("headRig"))
+    if head_rig:
+        out["headRig"] = head_rig
 
     label_for_category = {
         "back_hair": "後ろ髪",
@@ -1181,6 +1187,11 @@ def convert_psd_importer_session(
     if manifest["bases"]:
         manifest["defaults"].setdefault("baseId", manifest["bases"][0]["id"])
 
+    _import_head_rig_layer(
+        psd, parsed, manifest, target_dir, image_ext, resize_scale, resample_filter,
+        bake_white_transparent, bake_black_line_aa, black_line_aa_preset,
+    )
+
     # import_manifest.yml 永続化（character_manifest.json には任意フィールドとして "importYaml" を追記）
     merged_yaml_data = _merge_psd_import_yaml(existing_yaml_data, parsed) if append else parsed
     if not merged_yaml_data.get("id"):
@@ -1217,6 +1228,73 @@ def convert_psd_importer_session(
     return manifest
 
 
+def _import_head_rig_layer(
+    psd: Any,
+    parsed: dict[str, Any],
+    manifest: dict[str, Any],
+    target_dir: Path,
+    image_ext: str,
+    resize_scale: float,
+    resample_filter: int,
+    bake_white_transparent: bool,
+    bake_black_line_aa: bool,
+    black_line_aa_preset: str | None,
+) -> None:
+    """頭部リグの頭の土台 (YAML `headRig.head` の combination) を `head_rig/head.*` に書き出す。
+
+    パラメータの座標 (頭の中心・半径・首の支点など) が無ければ、頭の画像と開いた目の画像から推定する。
+    """
+    from .character_head_rig import estimate_head_rig_params, normalize_head_rig
+
+    rig = normalize_head_rig(parsed.get("headRig"))
+    combination = (rig.get("head") or {}).get("sourceCombination") if rig else None
+    if not combination:
+        return
+    effective = combination
+    if not psd_has_layers_for_combination(psd, combination):
+        recovered = reverse_sanitized_label_to_combination(psd, combination)
+        if not recovered:
+            print(f"[psd-importer] {target_dir.name}: 頭部リグの頭 '{combination}' のレイヤーが PSD に見つかりません")
+            return
+        effective = recovered
+    image = composite_psd_paths(psd, parse_psd_combination_paths(effective))
+    if image.mode == "RGBA" and image.getchannel("A").getextrema() == (0, 0):
+        print(f"[psd-importer] WARN: 頭部リグの頭 '{combination}' の合成結果が透明のため書き出しません")
+        return
+    image = _maybe_resize_imported_image(image, resize_scale, resample_filter)
+    image = _bake_import_options(image, bake_white_transparent, bake_black_line_aa, black_line_aa_preset)
+    rig_dir = target_dir / "head_rig"
+    rig_dir.mkdir(parents=True, exist_ok=True)
+    for old in rig_dir.glob("head.*"):
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    output_path = rig_dir / f"head{image_ext}"
+    image.save(output_path)
+
+    params = dict(rig.get("params") or {})
+    if not all(key in params for key in ("cx", "cy", "rx", "ry", "neckX", "neckY")):
+        eye_image = None
+        eye_entry = next(
+            (e for e in manifest.get("eyes") or [] if (e.get("flags") or {}).get("blinkOpen")),
+            (manifest.get("eyes") or [None])[0],
+        )
+        if eye_entry and eye_entry.get("path"):
+            try:
+                with Image.open(resolve_root_rel(eye_entry["path"])) as eye_src:
+                    eye_image = eye_src.convert("RGBA")
+            except OSError:
+                eye_image = None
+        estimated = estimate_head_rig_params(image, eye_image)
+        params = {**estimated, **params}
+    manifest["headRig"] = normalize_head_rig({
+        **rig,
+        "head": {"path": relative_to_root(output_path).replace("\\", "/"), "sourceCombination": effective},
+        "params": params,
+    })
+
+
 def _merge_psd_import_yaml(
     existing: dict[str, Any] | None, incoming: dict[str, Any]
 ) -> dict[str, Any]:
@@ -1238,6 +1316,8 @@ def _merge_psd_import_yaml(
             dst["removeWhite"] = bool(src["removeWhite"])
         if src.get("deform"):
             dst["deform"] = normalize_character_deform(src["deform"])
+        if src.get("headRig"):
+            dst["headRig"] = normalize_head_rig(src["headRig"])
         if isinstance(src.get("expressionPresets"), list):
             dst["expressionPresets"] = [dict(item) for item in src["expressionPresets"] if isinstance(item, dict)]
         if isinstance(src.get("hairstylePresets"), list):

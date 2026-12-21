@@ -7,7 +7,7 @@
 トラックのノート + 歌詞イベント) があれば、
 
 - ノートの長さ = 口を開けている区間 (休符 = 閉じる)
-- 歌詞 (かな) = 口形 (あ/い/う/え/お/ん)
+- 歌詞 (かな・ローマ字・英単語) = 口形 (あ/い/う/え/お/ん)。英単語は english_lipsync
 
 がそのまま取れる。ここでは SMF を自前でパースし (依存追加なし)、テンポ変更を反映
 した秒単位のセグメント列 → フレームごとの口形文字列に落とす。
@@ -26,12 +26,15 @@
 
 from __future__ import annotations
 
+import re
 import struct
 import threading
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
+
+from . import english_lipsync
 
 REST = "-"
 SHAPES = "aiueon"
@@ -47,6 +50,45 @@ TRAILING_N_RATIO = 0.3
 TRAILING_N_MAX_SEC = 0.25
 # 1 フレーム中でノートが占める割合がこれ未満なら休符扱い。
 MIN_FRAME_COVERAGE = 0.3
+
+# 「口を閉じる感度」(全体設定 lipSync.closeSensitivity、0〜1、既定 0.5 = 上の定数どおり)。
+# 上げるほど短い切れ目でも閉じ、唇を閉じる子音・「ん」で長く閉じる。0 は閉じない (つなぐ)。
+DEFAULT_CLOSE_SENSITIVITY = 0.5
+GAP_BRIDGE_MAX_SEC = 0.25
+
+
+def closing_params(close_sensitivity: float | None = None) -> dict[str, float]:
+    """感度 → 閉じ方のパラメータ。MIDI (track_segments) とセリフの LAB (speech_lipsync) で共通。
+
+    - gap_bridge_sec: これより短い切れ目は前の口のままつなぐ (0 → 0.25 秒 / 0.5 → 0.07 秒 / 1 → 0)
+    - close_scale: 唇を閉じる子音・末尾の「ん」で閉じる長さの倍率 (0 → 0 / 0.5 → 1 / 1 → 2)
+    - closed_ratio: セリフの子音 (m/b/p・ん・っ) の何割を閉じるか (0 → 0 / 0.5 以上 → 全部)
+    """
+    try:
+        s = float(DEFAULT_CLOSE_SENSITIVITY if close_sensitivity is None else close_sensitivity)
+    except (TypeError, ValueError):
+        s = DEFAULT_CLOSE_SENSITIVITY
+    if s != s:  # NaN
+        s = DEFAULT_CLOSE_SENSITIVITY
+    s = max(0.0, min(1.0, s))
+    if s <= 0.5:
+        bridge = GAP_BRIDGE_MAX_SEC - (GAP_BRIDGE_MAX_SEC - GAP_BRIDGE_SEC) * (s / 0.5)
+    else:
+        bridge = GAP_BRIDGE_SEC * (1.0 - (s - 0.5) / 0.5)
+    return {
+        "sensitivity": s,
+        "gap_bridge_sec": bridge,
+        "close_scale": s * 2.0,
+        "closed_ratio": min(1.0, s * 2.0),
+    }
+
+# 英語の二重母音 (town = あ→う) は主母音を伸ばし、音節の終わりだけ次の口にする。
+GLIDE_MAX_SEC = 0.2
+GLIDE_RATIO = 0.4
+GLIDE_MIN_NOTE_SEC = 0.12  # これより短いノートは 1 コマだけの口になるので省く
+
+# 歌詞の言語 (lipSyncMidi.tracks[].language)。auto はトラックの歌詞から判定する。
+LYRIC_LANGUAGES = ("auto", "ja", "en")
 
 _VOWEL_ROWS = {
     "a": "あかさたなはまやらわがざだばぱぁゃゎゕ",
@@ -127,6 +169,31 @@ def lyric_shape(text: str | None) -> LyricShape | None:
             trailing_n=letters[-1] == "n",
         )
     return None
+
+
+# ローマ字 1 モーラ (ka / shi / kyo / kan / n)。英語の to / me / so もこれに当たる。
+_ROMAJI_MORA = re.compile(r"(?:[bcdfghjkmnpqrstvwyz]{0,3}[aiueo]{1,2}n?|n+)")
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+def _is_syllable_mark(text: str | None) -> bool:
+    """歌詞が「+」「-」「ー」などの継続記号だけか。"""
+    raw = (text or "").strip()
+    return bool(raw) and all(ch in _CONTINUATION for ch in raw)
+
+
+def detect_lyric_language(track: "MidiTrack") -> str:
+    """トラックの歌詞が英単語 ("en") か、かな・ローマ字 ("ja") か。
+
+    to / a / so / me はローマ字 1 モーラとも読めるので 1 語では決めず、欧文の歌詞全体の
+    うち「1 モーラでは書けず、辞書にある語」が 3 割以上なら英語とみなす。
+    """
+    words = [n.lyric.strip() for n in track.notes if n.lyric and _LATIN.search(n.lyric)]
+    if not words:
+        return "ja"
+    not_mora = [w for w in words if not _ROMAJI_MORA.fullmatch(w.lower())]
+    known = sum(1 for w in not_mora if english_lipsync.is_known_word(w.rstrip("-")))
+    return "en" if known >= len(words) * 0.3 else "ja"
 
 
 # =============================================================================
@@ -360,8 +427,111 @@ class Segment:
     shape: str
 
 
-def track_segments(song: MidiSong, track_index: int) -> list[Segment]:
-    """1 トラックぶんの (秒, 秒, 口形) 列。モノフォニック化・短い休符の橋渡し込み。"""
+def _english_segments(timed: list, k: float) -> list[Segment]:
+    """英語歌詞のトラック。単語を音節に分け、「+」で次の音節、「-」で伸ばしに割り付ける。
+
+    timed は (開始秒, 終了秒, MidiNote)。k は唇を閉じる長さの倍率 (closing_params)。
+    """
+    # 1. ノートごとに歌う音節を決める。None = 直前の音節を伸ばす。
+    sung: list[list[english_lipsync.Syllable] | None] = []
+    queue: list[english_lipsync.Syllable] = []  # 今の単語の、まだ割り付けていない音節
+    queue_note = -1  # 今の単語の音節を最後に割り付けたノート
+    fragment = ""  # 「hap-」のように次のノートへ続く単語の書きかけ
+    fragment_notes: list[int] = []
+
+    def flush() -> None:
+        # 「+」が足りない単語 (1 ノートに Santa) は、残りの音節を最後のノートで歌う。
+        if queue and queue_note >= 0:
+            sung[queue_note].extend(queue)
+        queue.clear()
+
+    def close_fragment() -> None:
+        nonlocal queue_note
+        syllables = list(english_lipsync.word_syllables(fragment))
+        for j, i in enumerate(fragment_notes):
+            sung[i] = [syllables[j]] if j < len(syllables) else None
+        queue[:] = syllables[len(fragment_notes):]
+        queue_note = fragment_notes[-1] if sung[fragment_notes[-1]] else -1
+
+    for i, (_start, _end, note) in enumerate(timed):
+        text = (note.lyric or "").strip()
+        sung.append(None)
+        if not text or _is_syllable_mark(text):
+            if "+" in text or "＋" in text:
+                if queue:
+                    sung[i] = [queue.pop(0)]
+                    queue_note = i
+            continue
+        flush()
+        if any(ch in _KANA_VOWEL for ch in _to_hiragana(text)):  # 英語曲の中のかな
+            shape = lyric_shape(text)
+            if shape and shape.vowel:
+                sung[i] = [english_lipsync.Syllable(shape.vowel, shape.bilabial, kana_n=shape.trailing_n)]
+            fragment, fragment_notes = "", []
+            continue
+        goes_on = text[-1] in "-－" and bool(_LATIN.search(text))
+        fragment += text.rstrip("-－") if goes_on else text
+        fragment_notes = fragment_notes + [i]
+        if not goes_on:
+            close_fragment()
+            fragment, fragment_notes = "", []
+    if fragment_notes:
+        close_fragment()
+    flush()
+
+    # 2. 音節 → 口形。わたりと終わりの閉じは、その音節を伸ばし切った最後のノートに置く。
+    segments: list[Segment] = []
+    last = english_lipsync.Syllable("a")
+
+    def put(start: float, end: float, syl: english_lipsync.Syllable, head: bool, tail: bool) -> None:
+        dur = end - start
+        close = min(BILABIAL_CLOSE_SEC * k, dur * min(0.7, BILABIAL_CLOSE_RATIO * k))
+        vowel_start, vowel_end = start, end
+        if syl.vowels != "n" and close > 0:
+            if head and syl.close_head:
+                vowel_start = start + close
+                segments.append(Segment(start, vowel_start, "n"))
+            if tail and syl.close_tail:
+                vowel_end = max(vowel_start, end - close)
+            elif tail and syl.kana_n:
+                vowel_end = max(vowel_start, end - min(TRAILING_N_MAX_SEC * k, dur * min(0.6, TRAILING_N_RATIO * k)))
+        glide_start = vowel_end
+        if tail and len(syl.vowels) > 1 and dur >= GLIDE_MIN_NOTE_SEC:
+            glide_start = vowel_end - min(GLIDE_MAX_SEC, (vowel_end - vowel_start) * GLIDE_RATIO)
+        for a, b, shape in (
+            (vowel_start, glide_start, syl.vowels[0]),
+            (glide_start, vowel_end, syl.vowels[-1]),
+            (vowel_end, end, "n"),
+        ):
+            if b > a:
+                segments.append(Segment(a, b, shape))
+
+    for i, (start, end, note) in enumerate(timed):
+        held_next = i + 1 < len(timed) and sung[i + 1] is None
+        syllables = sung[i]
+        if not syllables:
+            put(start, end, last, False, not held_next)
+            continue
+        step = (end - start) / len(syllables)
+        for j, syl in enumerate(syllables):
+            final = j == len(syllables) - 1
+            put(start + step * j, end if final else start + step * (j + 1), syl, True, not (final and held_next))
+        # 「ん」+「ー」はかなのトラックと同じく「ん」の前の母音を伸ばす。
+        if not (syllables[-1].vowels == "n" and _to_hiragana(note.lyric or "").strip() == "ん"):
+            last = syllables[-1]
+    return segments
+
+
+def track_segments(
+    song: MidiSong, track_index: int, close_sensitivity: float | None = None, language: str | None = None,
+) -> list[Segment]:
+    """1 トラックぶんの (秒, 秒, 口形) 列。モノフォニック化・短い休符の橋渡し込み。
+
+    close_sensitivity は「口を閉じる感度」(closing_params)。既定 0.5 で従来どおり。
+    language は歌詞の言語 (LYRIC_LANGUAGES)。未指定・auto は歌詞から判定する。
+    """
+    params = closing_params(close_sensitivity)
+    k = params["close_scale"]
     track = next((t for t in song.tracks if t.index == track_index), None)
     if track is None or not track.notes:
         return []
@@ -379,8 +549,14 @@ def track_segments(song: MidiSong, track_index: int) -> list[Segment]:
             cur[1] = nxt[0]
     timed = [item for item in timed if item[1] > item[0]]
     for cur, nxt in zip(timed, timed[1:]):
-        if 0 < nxt[0] - cur[1] < GAP_BRIDGE_SEC:
+        if 0 < nxt[0] - cur[1] < params["gap_bridge_sec"]:
             cur[1] = nxt[0]
+
+    if has_lyrics:
+        if language not in ("ja", "en"):
+            language = detect_lyric_language(track)
+        if language == "en":
+            return _english_segments(timed, k)
 
     segments: list[Segment] = []
     prev_vowel = "a"
@@ -393,13 +569,13 @@ def track_segments(song: MidiSong, track_index: int) -> list[Segment]:
         vowel = shape.vowel or prev_vowel
         dur = end - start
         head = start
-        if shape.bilabial and vowel != "n":
-            close = min(BILABIAL_CLOSE_SEC, dur * BILABIAL_CLOSE_RATIO)
+        if shape.bilabial and vowel != "n" and k > 0:
+            close = min(BILABIAL_CLOSE_SEC * k, dur * min(0.7, BILABIAL_CLOSE_RATIO * k))
             segments.append(Segment(start, start + close, "n"))
             head = start + close
         tail = end
-        if shape.trailing_n and vowel != "n":
-            tail = max(head, end - min(TRAILING_N_MAX_SEC, dur * TRAILING_N_RATIO))
+        if shape.trailing_n and vowel != "n" and k > 0:
+            tail = max(head, end - min(TRAILING_N_MAX_SEC * k, dur * min(0.6, TRAILING_N_RATIO * k)))
         if tail > head:
             segments.append(Segment(head, tail, vowel))
         if end > tail:
@@ -494,7 +670,13 @@ def midi_summary(song: MidiSong) -> dict:
     for track in song.tracks:
         if not track.notes:
             continue
-        lyric_preview = "".join(n.lyric or "" for n in track.notes[:40]).strip()
+        language = detect_lyric_language(track)
+        if language == "en":  # 単語ごとに空け、音節・伸ばしの記号は出さない
+            lyric_preview = " ".join(
+                n.lyric.strip() for n in track.notes[:40] if n.lyric and not _is_syllable_mark(n.lyric)
+            ).replace("- ", "")
+        else:
+            lyric_preview = "".join(n.lyric or "" for n in track.notes[:40]).strip()
         tracks.append(
             {
                 "index": track.index,
@@ -502,6 +684,7 @@ def midi_summary(song: MidiSong) -> dict:
                 "noteCount": len(track.notes),
                 "lyricCount": track.lyric_count,
                 "lyricPreview": lyric_preview[:40],
+                "lyricLanguage": language,  # 自動判定の結果 ("ja" / "en")
                 "firstNoteSec": round(song.tick_to_sec(track.notes[0].start_tick), 3),
                 "lastNoteSec": round(max(song.tick_to_sec(n.end_tick) for n in track.notes), 3),
             }

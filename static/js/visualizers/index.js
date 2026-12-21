@@ -10,7 +10,8 @@
 //
 // プラグインの contract:
 //   export async function createVisualizerLayer(ctx) {
-//     return { object3D, update(frameState), dispose() };
+//     return { object3D, update(frameState), dispose(), screenFixed? };
+//     // screenFixed: true = 画面固定 (ケンバーンズに付いて動かない。コメント欄など)
 //   }
 //
 //   ctx = {
@@ -24,6 +25,9 @@
 //     frameCount,       // cut 内の visualizer frame 数
 //     cutStartSec,      // scene 内での cut の開始秒
 //     sceneTotalSec,    // scene 全体の長さ (countdown 等で使う)
+//     timelineOffsetSec,// シーンのプロジェクト内開始秒 (sceneSec + これ = タイムラインの絶対時刻)
+//     defaultFontId,    // プロジェクトの既定書体 ID (params.fontFamily が空欄のとき使う)
+//     staticData,       // サーバ側 gl_static_data の戻り値 (無ければ {})
 //   }
 //
 //   frameState = {

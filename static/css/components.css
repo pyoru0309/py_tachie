@@ -243,11 +243,188 @@ button:disabled {
 .visualizer-param {
   display: grid;
   gap: 4px;
+  align-content: start; /* 隣に補足文があっても入力欄を縦に伸ばさない */
   font-size: 0.9rem;
 }
 .visualizer-param-label {
   color: var(--fg-muted, var(--fg));
   font-size: 0.8rem;
+}
+.visualizer-param[hidden] {
+  display: none;
+}
+/* 横幅いっぱいを使うパラメータ (comment_feed の専用エディタ) */
+.visualizer-param-wide {
+  grid-column: 1 / -1;
+}
+
+/* ビジュアライザの重ねがけ: 一覧 (上ほど手前) */
+.viz-layer-panel {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0 12px;
+}
+.viz-layer-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.viz-layer-list {
+  display: grid;
+  gap: 4px;
+}
+.viz-layer-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.viz-layer-row.is-selected {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.viz-layer-row.is-off .viz-layer-select {
+  opacity: 0.55;
+}
+.viz-layer-row button {
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  box-shadow: none;
+}
+.viz-layer-select {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 6px 8px;
+  text-align: left;
+}
+.viz-layer-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.viz-layer-position {
+  flex: none;
+  color: var(--fg-muted, var(--fg));
+  font-size: 0.75rem;
+}
+.viz-layer-icon-button {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+}
+.viz-layer-icon-button .msym {
+  font-size: 18px;
+}
+.viz-layer-icon-button:hover:not(:disabled) {
+  background: var(--surface-2, var(--surface));
+}
+.viz-layer-icon-button:disabled {
+  opacity: 0.3;
+}
+
+/* ビジュアライザの複数行テキスト (type: "textarea") */
+.viz-textarea-editor {
+  display: grid;
+  gap: 6px;
+}
+.viz-textarea-editor textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  line-height: 1.6;
+}
+.viz-textarea-snippets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.viz-textarea-help dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 14px;
+  margin: 8px 0 0;
+  font-size: 0.82rem;
+}
+.viz-textarea-help dd {
+  margin: 0;
+}
+
+/* コメント欄ビジュアライザ (comment_feed) の登録エディタ */
+.comment-feed-editor {
+  display: grid;
+  gap: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.comment-feed-section {
+  display: grid;
+  gap: 6px;
+}
+.comment-feed-heading {
+  font-weight: 700;
+  font-size: 0.85rem;
+}
+.comment-feed-section textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+.comment-feed-groups {
+  display: grid;
+  gap: 8px;
+}
+.comment-feed-group .telop-card-header {
+  gap: 6px;
+}
+.comment-feed-group .telop-card-header strong {
+  margin-right: auto;
+}
+.comment-feed-group-fields {
+  display: grid;
+  grid-template-columns: 1fr 110px 170px;
+  gap: 8px;
+  margin: 6px 0;
+}
+.comment-feed-group-fields label {
+  display: grid;
+  gap: 2px;
+  font-size: 0.8rem;
+}
+.comment-feed-schedule {
+  display: grid;
+  gap: 6px;
+}
+.comment-feed-schedule-row {
+  display: grid;
+  grid-template-columns: 110px 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+.comment-feed-schedule-row input.is-invalid {
+  border-color: var(--danger);
+  outline-color: var(--danger);
+}
+.comment-feed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 /* シーンダイアログ「閉じる」ボタンと PARAMS 領域の余白 (F5b フォローアップ) */
@@ -597,6 +774,41 @@ button:disabled {
 
 .dialogue-voice-row label {
   margin: 0;
+}
+
+/* 同時に話すキャラ (お芝居タブ / co-speakers.js) */
+.co-speakers {
+  margin-top: 6px;
+}
+.co-speakers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+.co-speakers-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+}
+.co-speaker-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 84px auto;
+  gap: 6px;
+  align-items: end;
+}
+.co-speaker-row label {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  font-size: 0.8rem;
+  min-width: 0;
+}
+.co-speaker-row select,
+.co-speaker-row input {
+  min-width: 0;
+  width: 100%;
 }
 
 .dialogue-voice-row .primary-button {
@@ -1102,6 +1314,51 @@ dialog::backdrop {
 
 .character-deform-pin-fields[disabled] {
   opacity: 0.55;
+}
+
+/* 頭部リグ (character-head-rig-editor.js)。体の変形ダイアログと同じ枠組みを使う。 */
+.character-head-rig-side {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+
+.character-deform-modes button[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.character-head-rig-sliders {
+  display: grid;
+  gap: 2px;
+}
+
+.character-head-rig-sliders h4 {
+  margin: 10px 0 2px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.character-head-rig-row {
+  display: grid;
+  grid-template-columns: 8.5em minmax(0, 1fr) 4.2em;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  font-size: 13px;
+}
+
+.character-head-rig-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.character-head-rig-row output {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--fg-muted);
 }
 
 .settings-dialog.asset-manager-dialog {
@@ -4079,6 +4336,11 @@ dialog::backdrop {
   border: 0;
 }
 
+.bed-scope-row label.bed-scope-option:has(input:disabled) {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .bed-scope-hint {
   flex: 1 1 100%;
   margin: 0;
@@ -4303,6 +4565,18 @@ dialog::backdrop {
   flex-direction: column;
   gap: 2px;
   font-size: 12px;
+}
+
+.lip-midi-language {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.lip-midi-language select {
+  flex: 0 1 220px;
+  min-width: 0;
 }
 
 .lip-midi-warn-line {

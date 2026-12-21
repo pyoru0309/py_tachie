@@ -1,3 +1,4 @@
+import { bgmBedLengthSec, bgmFadeGain } from "./bgm-fade.js";
 import { state } from "./state.js";
 import { elements } from "./elements.js";
 import { showToast } from "./toast.js";
@@ -12,6 +13,7 @@ import { captureAndUploadThumbnail } from "./thumbnail.js";
 import { createPreviewScheduler, PRIORITY } from "./preview-scheduler.js";
 import { setCutPrerenderStatus } from "./prerender.js";
 import { computeMouthKeyByChar, shapeIndexForTime } from "./lipsync.js";
+import { activeCoSpeakers } from "./co-speakers-core.js";
 import { computeBobByChar, createStreamingVoiceGate, cycleIsVoiced } from "./body-bob.js";
 
 // =============================================================================
@@ -166,7 +168,86 @@ function stopAudio() {
   // 1:1 で紐づく AudioContext / source をカット境界で破棄する。
   // BGM 由来の analyser はシーン全体で共有するのでここでは触らない。
   closeSpeakerLipSyncAnalyser();
+  stopCoSpeakerVoices();
 }
+
+// 同時に話すキャラ (cut.coSpeakers) の声。カット単位で鳴らし、stopAudio で止める。
+// 口パク用に声ごとの analyser を持つ (キー = 音声のパス。scene-bundle の
+// lipSyncByChar[*].trackSrc と同じ)。destination にも繋ぐので普通に聞こえる。
+let _coSpeakerTimers = [];
+
+function stopCoSpeakerVoices() {
+  for (const t of _coSpeakerTimers) {
+    try { clearTimeout(t); } catch (_) { /* ignore */ }
+  }
+  _coSpeakerTimers = [];
+  for (const a of state.playbackCoAudios || []) {
+    try { a.pause(); a.currentTime = 0; } catch (_) { /* ignore */ }
+  }
+  state.playbackCoAudios = [];
+  if (state.playbackCoLipContext) {
+    try { state.playbackCoLipContext.close(); } catch (_) { /* ignore */ }
+  }
+  state.playbackCoLipContext = null;
+  state.playbackCoLipAnalysers = null;
+}
+
+function coSpeakerAudioUrl(path) {
+  return path.startsWith("/") ? path : `/assets/${path}`;
+}
+
+function startCoSpeakerVoices(cut, cutStartWallclockMs) {
+  stopCoSpeakerVoices();
+  const voices = activeCoSpeakers(
+    cut, cut?.state?.characters || [], String(cut?.state?.speakerCharacterId || ""),
+  ).filter((co) => co.audio);
+  if (!voices.length) return;
+  let ctx = null;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx) ctx = new Ctx();
+  } catch (_) { ctx = null; }
+  const analysers = new Map();
+  const audios = [];
+  const offsetSec = Math.max(0, (performance.now() - cutStartWallclockMs) / 1000);
+  for (const co of voices) {
+    const audio = new Audio(coSpeakerAudioUrl(co.audio));
+    audios.push(audio);
+    if (ctx && !analysers.has(co.audio)) {
+      try {
+        const source = ctx.createMediaElementSource(audio);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.4;
+        source.connect(analyser);
+        analyser.connect(ctx.destination);
+        analysers.set(co.audio, { analyser, buffer: new Float32Array(analyser.fftSize), smoothed: null, db: null });
+      } catch (error) {
+        console.warn("Co-speaker lip-sync analyser unavailable", error);
+      }
+    }
+    // 発話ディレイ: 話者音声と同じ (カット内位置 = 経過 - ディレイ)。
+    const audioPos = offsetSec - co.audioDelaySec;
+    if (audioPos >= 0) {
+      if (audioPos > 0) {
+        try { audio.currentTime = audioPos; } catch (_) { /* ignore */ }
+      }
+      audio.play().catch((error) => console.warn("Co-speaker audio failed", error));
+    } else {
+      const timer = window.setTimeout(() => {
+        if (!state.isPlaying || !(state.playbackCoAudios || []).includes(audio)) return;
+        audio.play().catch((error) => console.warn("Co-speaker audio failed", error));
+      }, Math.round(-audioPos * 1000));
+      _coSpeakerTimers.push(timer);
+    }
+  }
+  state.playbackCoAudios = audios;
+  state.playbackCoLipContext = ctx;
+  state.playbackCoLipAnalysers = analysers;
+}
+
+// BGM のフェード (bgm-fade.js) を掛けている間だけ動く音量更新タイマー。
+let bgmFadeTimer = null;
 
 function stopLivePreviewBgm() {
   const list = state.playbackBgmAudios || [];
@@ -174,6 +255,10 @@ function stopLivePreviewBgm() {
     try { a.pause(); a.currentTime = 0; } catch (_) { /* ignore */ }
   }
   state.playbackBgmAudios = [];
+  if (bgmFadeTimer != null) {
+    window.clearInterval(bgmFadeTimer);
+    bgmFadeTimer = null;
+  }
   // BGM 由来 / 話者由来どちらの analyser でもこの経路は強制的にクリーンアップ。
   // outer ループ境界やプロジェクト切替の hard stop で呼ばれる想定。
   if (state.playbackAudioContext) {
@@ -246,8 +331,11 @@ function closeCharLipAnalysers() {
 
 // 1 描画フレームに 1 回、各キャラ専用音源の音量を取り直す (sampleAudioVolume と同式)。
 function sampleCharLipVolumes(lipSync) {
-  const all = state.playbackCharLipAll;
-  if (!all) return;
+  const all = [
+    ...(state.playbackCharLipAll || []),
+    ...(state.playbackCoLipAnalysers ? state.playbackCoLipAnalysers.values() : []),
+  ];
+  if (!all.length) return;
   const smoothing = Math.max(0, Math.min(0.45, Number(lipSync?.smoothing ?? 0.2)));
   for (const entry of all) {
     const { analyser, buffer } = entry;
@@ -273,7 +361,8 @@ function meterReading() {
 }
 
 function charLipVolume(src) {
-  const entry = state.playbackCharLipAnalysers?.get(src);
+  // 同時に話すキャラの声 (カット単位) を先に見る。無ければキャラ別ボーカル (シーン単位)。
+  const entry = state.playbackCoLipAnalysers?.get(src) || state.playbackCharLipAnalysers?.get(src);
   return entry ? entry.smoothed : null;
 }
 
@@ -506,15 +595,24 @@ async function startLivePreviewBgm(scene, timelineOffsetSec) {
   const audios = [];
   let lipAudio = null;
   const charLipAudios = [];
+  const fades = [];
+  const bedOffsetSec = Math.max(0, Number(timelineOffsetSec) || 0);
+  const bedLengthSec = bgmBedLengthSec(scene.id, state.scenario);
   let meter = null;
   for (const bgm of scene.bgmTracks) {
     if (!bgm || !bgm.src) continue;
     const src = bgm.src.startsWith("/") ? bgm.src : `/assets/${bgm.src}`;
     const audio = new Audio(src);
     const trimStart = Math.max(0, Number(bgm.trimStartSec) || 0);
-    const offset = Math.max(0, Number(timelineOffsetSec) || 0);
-    audio.currentTime = trimStart + offset;
-    audio.volume = Math.max(0, Math.min(1, Number(bgm.volume) || 1));
+    audio.currentTime = trimStart + bedOffsetSec;
+    const baseVolume = Math.max(0, Math.min(1, Number(bgm.volume) || 1));
+    audio.volume = baseVolume;
+    // 口パク入力用トラックは出力に流れないので、フェードで波形を小さくしない。
+    if (!bgm.useForLipSync && (Number(bgm.fadeInSec) > 0 || Number(bgm.fadeOutSec) > 0)) {
+      const apply = (sec) => { audio.volume = baseVolume * bgmFadeGain(bgm, sec, bedLengthSec); };
+      apply(bedOffsetSec);
+      fades.push(apply);
+    }
     // ループ再生 ON のときは HTMLAudio の loop 属性に倒す (排他ではないので
     // 同一シーンの複数 BGM がそれぞれ独立にループする)。
     audio.loop = !!bgm.loop;
@@ -531,7 +629,8 @@ async function startLivePreviewBgm(scene, timelineOffsetSec) {
     if (bgm.showInMeter && !meter) meter = { audio, audible: !bgm.useForLipSync };
     audios.push({ audio, isLipSync: !!bgm.useForLipSync });
   }
-  state.playbackBgmAudios = audios.map(({ audio }) => audio);
+  const playing = audios.map(({ audio }) => audio);
+  state.playbackBgmAudios = playing;
   if (lipAudio) {
     setupLipSyncAnalyser(lipAudio);
   }
@@ -547,6 +646,13 @@ async function startLivePreviewBgm(scene, timelineOffsetSec) {
   // 1 回ずつだけ ready promise を作る。
   const ready = audios.map(({ audio }) => audioReadyPromise(audio));
   await Promise.all(ready);
+  // 待っている間に停止 / 張り替えされていたら、フェードは始めない。
+  if (fades.length === 0 || state.playbackBgmAudios !== playing) return;
+  const startedMs = performance.now();
+  bgmFadeTimer = window.setInterval(() => {
+    const sec = bedOffsetSec + (performance.now() - startedMs) / 1000;
+    for (const apply of fades) apply(sec);
+  }, 40);
 }
 
 function setupLipSyncAnalyser(audio) {
@@ -2430,6 +2536,7 @@ async function fetchSceneBundleV2(cut, options = {}) {
     cutId: cut.id,
     duration: cutDurationSec(cut),
     audio: cut.audio,
+    coSpeakers: Array.isArray(cut.coSpeakers) ? cut.coSpeakers : [],
     vizSourceBuild,
     // preview 経路はサーバの compute_cut_lipsync_levels (ffmpeg astats) を skip
     // させる。preview の口パクは AnalyserNode で real-time 駆動するため不要。
@@ -3225,7 +3332,8 @@ export async function playLiveCutV2(cut, _options = {}) {
     // 発話ディレイ: カット冒頭から audioDelay 秒だけ声を遅らせる。音声の
     // カット内位置は (cutLocal - audioDelay)。再生位置が delay 前なら play() を
     // 残り秒数だけ後ろへ予約し、delay を過ぎた所からの開始ならその分進めて即再生。
-    const audioDelay = Math.max(0, Number(cut.audioDelaySec) || 0);
+    // マイナスは声の頭を詰める (audioPos が最初から正 = 音声の途中から鳴らす)。
+    const audioDelay = Number(cut.audioDelaySec) || 0;
     const initialOffset = Math.max(0, (performance.now() - cutStartWallclockMs) / 1000);
     const audioPos = initialOffset - audioDelay;
     if (_pendingSpeechDelayTimer) {
@@ -3249,6 +3357,8 @@ export async function playLiveCutV2(cut, _options = {}) {
       }, waitMs);
     }
   }
+  // 同時に話すキャラの声も同じタイミングで鳴らす (それぞれの発話ディレイで)。
+  startCoSpeakerVoices(cut, cutStartWallclockMs);
 
   // Phase 3: 事前 build された SceneInstance があれば取り出して使う。
   // video layer / videoTrack ありカットは prefetchSceneInstance 内で skip されるので、
@@ -3435,7 +3545,8 @@ export async function playLiveCutV2(cut, _options = {}) {
         // 判定は体の揺れと同じ入力 (MIDI 口形 / キャラ別ボーカル / 話者音声の音量)。
         const effectVoicedByChar = {};
         for (const ch of layerData.characters || []) {
-          if (!ch?.id || ![ch.aura, ch.lightning, ch.streaks].some((fx) => fx?.enabled && fx.when === "speaking")) continue;
+          // 頭部リグのキャラも、しゃべり出しのうなずきに使う。
+          if (!ch?.id || (!ch.headRig && ![ch.aura, ch.lightning, ch.streaks].some((fx) => fx?.enabled && fx.when === "speaking"))) continue;
           const entry = layerData.lipSyncByChar?.[ch.id];
           let voiced = false;
           if (entry?.kind === "midi") voiced = midiVoicedAtLocal(layerData, ch.id, clamped);

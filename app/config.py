@@ -83,6 +83,8 @@ def default_config() -> dict[str, Any]:
             "dbFloor": -55,
             "dbCeil": -18,
             "smoothing": 0.2,
+            # 口を閉じる感度 (歌唱判定 MIDI / セリフの LAB の母音口パク)。0.5 = 従来どおり
+            "closeSensitivity": 0.5,
         },
         "motion": {
             "shakeX": {"amplitude": 30, "count": 3, "duration": 0.6},
@@ -600,6 +602,7 @@ def save_config_payload(payload: dict[str, Any], ctx: ProjectContext | None = No
             "dbFloor": float(lip_sync.get("dbFloor", -55)),
             "dbCeil": float(lip_sync.get("dbCeil", -18)),
             "smoothing": max(0.0, min(0.45, float(lip_sync.get("smoothing", 0.2)))),
+            "closeSensitivity": max(0.0, min(1.0, float(lip_sync.get("closeSensitivity", 0.5)))),
         }
         if config["lipSync"]["openThreshold"] < config["lipSync"]["silenceThreshold"]:
             config["lipSync"]["openThreshold"] = config["lipSync"]["silenceThreshold"]

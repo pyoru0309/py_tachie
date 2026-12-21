@@ -30,6 +30,7 @@ const PSD_IMPORTER_CATEGORY_LABELS = {
   bangs: "前髪",
   front: "前面",
   thumb: "サムネイル",
+  head_rig: "頭部リグの頭",
 };
 
 // 並びは PSD レイヤー / モデルの重なり順 (上が前面、下が背面) に揃える。
@@ -511,6 +512,14 @@ function appendPsdImporterMapping(category) {
   const existing = readPsdImporterYamlState();
   if (category === "thumb") {
     existing.thumb = [combination];
+  } else if (category === "head_rig") {
+    // 頭部リグの頭の土台 (顔・耳など首から上の常時表示レイヤー)。1 つだけなので上書き。
+    // 値は JSON 文字列 = YAML のダブルクォート文字列として書く (`!` `*` 始まりでも安全)。
+    const headLine = `  head: ${JSON.stringify(combination)}`;
+    const lines = (existing.headRigLines || []).filter((l) => !/^\s+head\s*:/.test(l));
+    if (!lines.some((l) => /^\s+enabled\s*:/.test(l))) lines.unshift("  enabled: true");
+    lines.splice(1, 0, headLine);
+    existing.headRigLines = lines;
   } else {
     if (!Array.isArray(existing.categories[category])) existing.categories[category] = [];
     existing.categories[category].push(combination);
@@ -553,11 +562,27 @@ function parsePsdImporterYaml(text) {
     name: "",
     categories: { back_hair: [], base: [], cheek: [], eye: [], mouth: [], bangs: [], front: [] },
     thumb: [],
+    // 頭部リグ (アドバンスド) の `headRig:` ブロック。簡易パーサでは中身を解釈せず、
+    // 行のまま持ち回して serialize で書き戻す (params などサーバ側の値を落とさないため)。
+    headRigLines: [],
   };
   let currentTarget = null;
+  let inHeadRig = false;
   for (const rawLine of (text || "").split("\n")) {
     const line = rawLine.replace(/\s+$/, "");
     if (!line) continue;
+    if (inHeadRig) {
+      if (/^\s/.test(line)) {
+        result.headRigLines.push(line);
+        continue;
+      }
+      inHeadRig = false;
+    }
+    if (/^headRig\s*:\s*$/.test(line)) {
+      inHeadRig = true;
+      currentTarget = null;
+      continue;
+    }
     const stripped = line.replace(/^\s+/, "");
     if (stripped.startsWith("#")) continue;
     if (stripped.startsWith("- ")) {
@@ -620,6 +645,10 @@ function serializePsdImporterYaml(data) {
     if (!entries.length) continue;
     lines.push(`${PSD_IMPORTER_CATEGORY_LABELS[key]}:`);
     for (const entry of entries) lines.push(`  - ${entry}`);
+  }
+  if ((data.headRigLines || []).length) {
+    lines.push("headRig:");
+    for (const entry of data.headRigLines) lines.push(entry);
   }
   return lines.length ? lines.join("\n") + "\n" : "";
 }

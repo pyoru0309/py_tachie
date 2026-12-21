@@ -259,6 +259,8 @@
       
         
       
+        
+      
     
     
     
@@ -459,6 +461,34 @@
     
   
     体の一部を動かす（伸縮・揺れピン）
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../tutorials/head-rig/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    頭を動かす（頭部リグ・アドバンスド）
   
 
     
@@ -1628,7 +1658,17 @@ Clip Studio Paint や Photoshop からの PSD 保存を想定しています。<
 <li><code>expressionPresets</code> / <code>hairstylePresets</code> 内のレイヤー参照は <strong>環境固有 ID ではなくレイヤー名</strong> (= <code>character_manifest.json</code> の各エントリの <code>name</code> フィールド) で記述します。配布した YAML を別環境で取り込んでも layer 名一致で flags / preset を復元できます。</li>
 <li><code>removeWhite</code> / <code>voice</code> / <code>color</code> は character_manifest.json の <code>defaults</code> / メタを反映します。空でも常に書き出します（透過ミラー）。</li>
 <li><code>deform</code> (体の変形 = 伸縮範囲・揺れピン) は設定があるときだけ書き出します。PSD を取り込み直しても、この YAML から復元されます (<a href="../scenario-format/#character-deform">キャラクター定義の変形</a>)。</li>
-<li>旧名 <code>.import.yaml</code> は read 経路で fallback 参照されます (write は新名のみ)。手動移行は不要です。</li>
+<li>
+<p><code>headRig</code> (頭部リグ、アドバンスド) は設定があるときだけ書き出します。<code>head</code> は頭の土台にするレイヤーの combination (取り込みダイアログの <strong>頭部リグの頭に登録</strong> で書けます)、<code>params</code> は頭の範囲・支点・形・動きの値です。ベースには首から下だけを登録してください (<a href="../../tutorials/head-rig/">頭を動かす</a>)。</p>
+<p><div class="language-yaml highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nt">headRig</span><span class="p">:</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span><span class="nt">head</span><span class="p">:</span><span class="w"> </span><span class="s">&quot;!頭/顔,!頭/耳&quot;</span>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span><span class="nt">frontRole</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">body</span><span class="w">        </span><span class="c1"># 前面レイヤー: body = 体と一緒 (動かさない) / head = 頭と一緒に動く</span>
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">  </span><span class="nt">params</span><span class="p">:</span><span class="w">                </span><span class="c1"># 省略した座標は取り込み時に推定</span>
+</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">    </span><span class="nt">tilt</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">-8.7</span>
+</span></code></pre></div>
+- 旧名 <code>.import.yaml</code> は read 経路で fallback 参照されます (write は新名のみ)。手動移行は不要です。</p>
+</li>
 </ul>
 <h3 id="psd-import_manifestyml-1-psd">PSD 内 <code>import_manifest.yml</code> テキストレイヤー (1 枚 PSD 配布用)<a class="headerlink" href="#psd-import_manifestyml-1-psd" title="Permanent link">&para;</a></h3>
 <p>PSD のルート直下に <code>import_manifest.yml</code> という名前の <strong>テキストレイヤー</strong> を作って YAML 本文を書き込んでおくと、PSD インポート時にその内容が優先採用されます。配布側は PSD 1 枚だけ渡せばプリセットや flags まで再現できます。</p>
@@ -1645,8 +1685,8 @@ Clip Studio Paint や Photoshop からの PSD 保存を想定しています。<
 </ul>
 <h2 id="cli">CLI からの取り込み<a class="headerlink" href="#cli" title="Permanent link">&para;</a></h2>
 <p>UI を経由しない取り込みは <code>tools/import_psd.py</code> を使います。共通キャラ素材の更新でよく使います。</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>python3<span class="w"> </span>tools/import_psd.py<span class="w"> </span>assets/characters/&lt;id&gt;/psd/キャラクター.psd<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span>--out<span class="w"> </span>assets/characters/&lt;id&gt;
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>python3<span class="w"> </span>tools/import_psd.py<span class="w"> </span>assets/characters/&lt;id&gt;/psd/キャラクター.psd<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span>--out<span class="w"> </span>assets/characters/&lt;id&gt;
 </span></code></pre></div>
 <p>CLI 版はカテゴリ振り分けまで行います。目パチ・口パクのフラグはインポート後に編集画面のキャラ管理 → レイヤー編集から付けてください (<code>character_manifest.json</code> の各エントリに <code>flags</code> フィールドが追加されます)。</p>
 

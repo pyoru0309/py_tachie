@@ -6,8 +6,9 @@ import { recordHistory } from "./history.js";
 import { secToFrames } from "./timecode.js";
 import { synthesizeBatchItem, setSwatchDisplay } from "./scenario-actions.js";
 import { promptBulkApply } from "./dialog.js";
-import { activeSceneResolved } from "./scenario.js";
+import { activeSceneResolved, cutDurationSec as cutDurationSecOf } from "./scenario.js";
 import { syncEffectPresetSelections } from "./effect-presets.js";
+import { renderCoSpeakers } from "./co-speakers.js";
 
 let deps = {
   handleEditorChanged: () => {},
@@ -408,11 +409,15 @@ export function normalizeCutCharacters(data) {
       bob: _validateBobFromServer(item.bob),
       // 揺れピンの強さ ({strength})。null = キャラ定義どおり (100%)。
       sway: _validateSwayFromServer(item.sway),
+      // 頭の動き (頭部リグのあるキャラだけ効く)。null = 既定。
+      head: _validateHeadFromServer(item.head),
       // オーラ (キャラの特殊効果)。null = 無し。正規化はサーバの normalize_character_aura。
       aura: item.aura && typeof item.aura === "object" && item.aura.enabled ? { ...item.aura } : null,
       // 雷・光の筋 (キャラの特殊効果 Phase B)。null = 無し。
       lightning: item.lightning && typeof item.lightning === "object" && item.lightning.enabled ? { ...item.lightning } : null,
       streaks: item.streaks && typeof item.streaks === "object" && item.streaks.enabled ? { ...item.streaks } : null,
+      // 光の登場・退場。null = 無し。正規化はサーバの normalize_character_light_transition。
+      lightTransition: _validateLightTransitionFromServer(item.lightTransition),
     };
   });
 }
@@ -424,6 +429,16 @@ function _validateMotionFromServer(raw) {
   if (!["shake_x", "shake_y", "zoom", "move"].includes(type)) return null;
   const settings = (raw.settings && typeof raw.settings === "object") ? { ...raw.settings } : {};
   return { type, settings };
+}
+
+function _validateHeadFromServer(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const out = {};
+  for (const key of HEAD_KEYS) {
+    const v = Number(raw[key.name]);
+    out[key.name] = Number.isFinite(v) ? Math.max(key.min, Math.min(key.max, v)) : key.def;
+  }
+  return out;
 }
 
 function _validateSwayFromServer(raw) {
@@ -494,10 +509,125 @@ export function updateSelectedCharacterFromControls() {
     // BPM 上下ゆれ (bob)。motion とは独立。bpm/振幅どちらか 0 なら null。
     bob: _collectBobForCharacterFromControls(),
     sway: _collectSwayForCharacterFromControls(),
+    head: _collectHeadForCharacterFromControls(),
     aura: _collectAuraForCharacterFromControls(),
     lightning: _collectSparkEffectFromControls("lightning"),
     streaks: _collectSparkEffectFromControls("streaks"),
+    lightTransition: _collectLightTransitionFromControls(),
   });
+}
+
+function _validateLightTransitionFromServer(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (!raw.in?.enabled && !raw.out?.enabled) return null;
+  return JSON.parse(JSON.stringify(raw));
+}
+
+// 光の登場・退場の欄。key = 保存値、el = elements のキー、scale = 欄の値 → 保存値 (% → 比)。
+// 範囲の正規化はサーバ normalize_character_light_transition と effects/light-transition-core.js。
+const LIGHT_TRANSITION_IN_FIELDS = [
+  { key: "startSec", el: "characterLtInStart", def: 0 },
+  { key: "gatherSec", el: "characterLtInGather", def: 1.2 },
+  { key: "holdSec", el: "characterLtInHold", def: 0.3 },
+  { key: "revealSec", el: "characterLtInReveal", def: 0.5 },
+];
+const LIGHT_TRANSITION_OUT_FIELDS = [
+  { key: "glowSec", el: "characterLtOutGlow", def: 0.4 },
+  { key: "scatterSec", el: "characterLtOutScatter", def: 1.2 },
+  { key: "endMarginSec", el: "characterLtOutEndMargin", def: 0 },
+];
+const LIGHT_TRANSITION_FIELDS = [
+  { key: "intensity", el: "characterLtIntensity", def: 1 },
+  { key: "halo", el: "characterLtHalo", def: 0.6 },
+  { key: "shade", el: "characterLtShade", def: 0.15, scale: 0.01 },
+  { key: "density", el: "characterLtDensity", def: 1 },
+  { key: "particleSize", el: "characterLtParticleSize", def: 6 },
+  { key: "spread", el: "characterLtSpread", def: 1 },
+  { key: "seed", el: "characterLtSeed", def: 0 },
+];
+const LIGHT_TRANSITION_DIRECTIONS = ["radial", "up", "down", "left", "right", "swirl"];
+const LIGHT_TRANSITION_ORDERS = ["random", "top", "bottom", "center", "edge"];
+
+function _readFields(fields) {
+  const out = {};
+  for (const f of fields) {
+    const el = elements[f.el];
+    const v = Number(el?.value);
+    out[f.key] = el && el.value !== "" && Number.isFinite(v) ? v * (f.scale || 1) : f.def;
+  }
+  return out;
+}
+
+// 登場も退場も OFF なら null (= 無し)。force = プリセット保存用 (ON/OFF に関係なく読む)。
+function _collectLightTransitionFromControls(force = false) {
+  const inOn = !!elements.characterLtInEnabled?.checked;
+  const outOn = !!elements.characterLtOutEnabled?.checked;
+  if (!force && !inOn && !outOn) return null;
+  const direction = elements.characterLtDirection?.value;
+  const order = elements.characterLtOrder?.value;
+  return {
+    in: { enabled: inOn, ..._readFields(LIGHT_TRANSITION_IN_FIELDS) },
+    out: { enabled: outOn, ..._readFields(LIGHT_TRANSITION_OUT_FIELDS) },
+    color: elements.characterLtColor?.value || "#8fe3ff",
+    core: elements.characterLtCore?.value || "#ffffff",
+    ..._readFields(LIGHT_TRANSITION_FIELDS),
+    direction: LIGHT_TRANSITION_DIRECTIONS.includes(direction) ? direction : "radial",
+    order: LIGHT_TRANSITION_ORDERS.includes(order) ? order : "random",
+  };
+}
+
+function _applyLightTransitionToControls(raw) {
+  const lt = raw && typeof raw === "object" ? raw : null;
+  const writeFields = (fields, src) => {
+    for (const f of fields) {
+      const el = elements[f.el];
+      if (!el) continue;
+      const v = Number(src?.[f.key] ?? f.def);
+      el.value = String(f.scale ? Math.round(v / f.scale) : v);
+    }
+  };
+  if (elements.characterLtInEnabled) elements.characterLtInEnabled.checked = !!lt?.in?.enabled;
+  if (elements.characterLtOutEnabled) elements.characterLtOutEnabled.checked = !!lt?.out?.enabled;
+  writeFields(LIGHT_TRANSITION_IN_FIELDS, lt?.in);
+  writeFields(LIGHT_TRANSITION_OUT_FIELDS, lt?.out);
+  writeFields(LIGHT_TRANSITION_FIELDS, lt);
+  const color = normalizeColorValue(lt?.color || "#8fe3ff", "#8fe3ff");
+  const core = normalizeColorValue(lt?.core || "#ffffff", "#ffffff");
+  if (elements.characterLtColor) elements.characterLtColor.value = color;
+  setSwatchDisplay(elements.characterLtColorValue, color);
+  if (elements.characterLtCore) elements.characterLtCore.value = core;
+  setSwatchDisplay(elements.characterLtCoreValue, core);
+  if (elements.characterLtDirection) {
+    elements.characterLtDirection.value = LIGHT_TRANSITION_DIRECTIONS.includes(lt?.direction) ? lt.direction : "radial";
+  }
+  if (elements.characterLtOrder) {
+    elements.characterLtOrder.value = LIGHT_TRANSITION_ORDERS.includes(lt?.order) ? lt.order : "random";
+  }
+  syncLightTransitionInputs();
+}
+
+// 登場・退場の秒の欄は、それぞれ OFF のとき入力できないようにする。カットが短く登場と退場が重なるときは注意を出す。
+export function syncLightTransitionInputs(cutDurationSec = null) {
+  const inOn = !!elements.characterLtInEnabled?.checked;
+  const outOn = !!elements.characterLtOutEnabled?.checked;
+  for (const f of LIGHT_TRANSITION_IN_FIELDS) if (elements[f.el]) elements[f.el].disabled = !inOn;
+  for (const f of LIGHT_TRANSITION_OUT_FIELDS) if (elements[f.el]) elements[f.el].disabled = !outOn;
+  const warn = elements.characterLtOverlapWarning;
+  if (!warn) return;
+  const dur = Number(cutDurationSec ?? lightTransitionCutDurationSec());
+  let overlap = false;
+  if (inOn && outOn && dur > 0) {
+    const i = _readFields(LIGHT_TRANSITION_IN_FIELDS);
+    const o = _readFields(LIGHT_TRANSITION_OUT_FIELDS);
+    overlap = i.startSec + i.gatherSec + i.holdSec + i.revealSec > dur - o.endMarginSec - o.scatterSec - o.glowSec + 1e-6;
+  }
+  warn.hidden = !overlap;
+}
+
+// 編集中カットの長さ (秒)。分からなければ 0。
+function lightTransitionCutDurationSec() {
+  const cut = state.scenario?.cuts?.find((c) => c && c.id === state.selectedCutId);
+  return cut ? cutDurationSecOf(cut) : 0;
 }
 
 // オーラ。OFF なら null (= 無し)。数値の範囲はサーバ / effects/aura.js でも揃える。
@@ -681,10 +811,15 @@ function _applySparkEffectToControls(kind, raw) {
 
 // 効果プリセット (effect-presets.js) 用: 欄の値を ON/OFF に関係なく読み出す / 流し込む。
 export function collectEffectControls(kind) {
+  if (kind === "lightTransition") return _collectLightTransitionFromControls(true);
   return kind === "aura" ? _collectAuraForCharacterFromControls(true) : _collectSparkEffectFromControls(kind, true);
 }
 
 export function applyEffectControls(kind, values) {
+  if (kind === "lightTransition") {
+    _applyLightTransitionToControls(values || null);
+    return;
+  }
   const v = values ? { ...values, enabled: true } : null;
   if (kind === "aura") _applyAuraToControls(v);
   else _applySparkEffectToControls(kind, v);
@@ -727,6 +862,42 @@ function _applyAuraToControls(aura) {
   set(elements.characterAuraDetail, Math.round((a?.detail ?? 0.5) * 100));
   set(elements.characterAuraFront, Math.round((a?.front ?? 0.15) * 100));
   syncEffectFadeInputs();
+}
+
+// 頭の動き (頭部リグ)。el = 入力欄の elements キー、scale = 欄の値 → 保存値の倍率 (% → 比)。
+const HEAD_KEYS = [
+  { name: "yaw", el: "characterHeadYaw", def: 0, min: -45, max: 45, scale: 1 },
+  { name: "pitch", el: "characterHeadPitch", def: 0, min: -45, max: 45, scale: 1 },
+  { name: "roll", el: "characterHeadRoll", def: 0, min: -45, max: 45, scale: 1 },
+  { name: "body", el: "characterHeadBody", def: 0, min: -15, max: 15, scale: 1 },
+  { name: "idle", el: "characterHeadIdle", def: 1, min: 0, max: 2, scale: 0.01 },
+  { name: "talk", el: "characterHeadTalk", def: 1, min: 0, max: 2, scale: 0.01 },
+];
+
+// すべて既定 (向き 0°・待機 100%・うなずき 100%) なら null にしてデータを増やさない。
+function _collectHeadForCharacterFromControls() {
+  const out = {};
+  let changed = false;
+  for (const key of HEAD_KEYS) {
+    const el = elements[key.el];
+    const raw = el?.value;
+    let v = raw === "" || raw == null ? key.def : Number(raw) * key.scale;
+    if (!Number.isFinite(v)) v = key.def;
+    v = Math.round(Math.max(key.min, Math.min(key.max, v)) * 100) / 100;
+    if (Math.abs(v - key.def) > 1e-6) changed = true;
+    out[key.name] = v;
+  }
+  return changed ? out : null;
+}
+
+function _applyHeadToControls(head) {
+  for (const key of HEAD_KEYS) {
+    const el = elements[key.el];
+    if (!el) continue;
+    const v = Number(head?.[key.name]);
+    const value = Number.isFinite(v) ? v : key.def;
+    el.value = String(Math.round((value / key.scale) * 100) / 100);
+  }
 }
 
 // 100% (= キャラ定義どおり) は null にしてデータを増やさない。
@@ -840,9 +1011,11 @@ export function loadCharacterIntoControls(character) {
     deps.syncMotionParamsVisibility();
     _applyBobToControls(null);
     _applySwayToControls(null);
+    _applyHeadToControls(null);
     _applyAuraToControls(null);
     _applySparkEffectToControls("lightning", null);
     _applySparkEffectToControls("streaks", null);
+    _applyLightTransitionToControls(null);
     syncEffectPresetSelections();
     fillCharacterDefinitionAddSelect();
     deps.fillExpressionPresets("");
@@ -886,9 +1059,11 @@ export function loadCharacterIntoControls(character) {
   // BPM 上下ゆれ。未設定キャラは 0 (= 無効) 表示。
   _applyBobToControls(character.bob);
   _applySwayToControls(character.sway);
+  _applyHeadToControls(character.head);
   _applyAuraToControls(character.aura);
   _applySparkEffectToControls("lightning", character.lightning);
   _applySparkEffectToControls("streaks", character.streaks);
+  _applyLightTransitionToControls(character.lightTransition);
   syncEffectPresetSelections();
   // 表情プリセットセレクタを (character.characterId に紐付く) 最新候補で再構築する。
   // これをやらないと、loadCut 経路で character は表示されているのに preset セレクタが
@@ -985,6 +1160,8 @@ export function renderSpeakerSelect(selectedId = elements.speakerCharacter.value
     // currentValue が空文字 (= ユーザーが「なし」を選択) の場合は変更しない。
     elements.speakerCharacter.value = state.currentCharacters[0].id;
   }
+  // 同時に話すキャラの選択肢はカットのキャラと話者で決まるので、ここで描き直す。
+  renderCoSpeakers();
 }
 
 export function normalizedSpeakerCharacterId(value = elements.speakerCharacter.value) {

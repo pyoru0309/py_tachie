@@ -679,6 +679,9 @@ def compute_cut_lipsync_levels(
     # 全長キャッシュ化すると ffprobe + 余計な bin I/O のオーバーヘッドだけ増える
     # (口パク中心プロジェクトの回帰)。その場合は従来の per-cut 直接解析を使う。
     use_source_cache = False
+    # 発話ディレイ (cut.audioDelaySec) の分だけ、話者音声の音量を後ろへずらす
+    # (先頭は 0 で埋める)。マイナスは声の頭を詰める (音声の途中から読む)。BGM 由来のときは 0。
+    lead_frames = 0
     cut_audio = cut.get("audio")
     if cut_audio:
         try:
@@ -686,6 +689,14 @@ def compute_cut_lipsync_levels(
             if ap and ap.exists():
                 audio_path = ap
                 audio_start_sec = 0.0  # cut.audio 自体が cut 開始から始まる前提
+                try:
+                    delay_sec = float(cut.get("audioDelaySec") or 0.0)
+                except (TypeError, ValueError):
+                    delay_sec = 0.0
+                if delay_sec >= 0:
+                    lead_frames = min(cut_total_frames, int(round(delay_sec * fps)))
+                else:
+                    audio_start_sec = -delay_sec
         except Exception:
             audio_path = None
     if audio_path is None:
@@ -722,7 +733,7 @@ def compute_cut_lipsync_levels(
     import hashlib as _hashlib
 
     src_key = _hashlib.sha1(
-        f"{audio_path}|{audio_start_sec:.4f}|{cut_total_frames}".encode("utf-8")
+        f"{audio_path}|{audio_start_sec:.4f}|{cut_total_frames}|{lead_frames}".encode("utf-8")
     ).hexdigest()[:10]
     bin_path = out_dir / f"lvl_{token}_{src_key}.bin"
     rel_path = f"lipsync/{bin_path.name}"
@@ -737,13 +748,16 @@ def compute_cut_lipsync_levels(
                 start_frame = max(0, int(round(audio_start_sec * fps)))
                 levels = list(full[start_frame : start_frame + cut_total_frames])
         if not levels:
+            body_frames = cut_total_frames - lead_frames
             levels = audio_volume_by_frame(
                 audio_path,
                 fps,
-                cut_total_frames,
+                body_frames,
                 lip_sync_config or {},
                 start_sec=audio_start_sec,
-            )
+            ) if body_frames > 0 else [0.0]
+            if levels and lead_frames:
+                levels = [0.0] * lead_frames + list(levels)
         if not levels:
             # 計算失敗 (ffmpeg エラー等)。None で返す。
             return None
@@ -851,6 +865,169 @@ def _bgm_audio_time_map(bgm: dict[str, Any], audio_path: Optional[Path]):
     return audio_time
 
 
+def _speaker_lab_entry(
+    cut: dict[str, Any],
+    *,
+    fps: int,
+    frame_count: int,
+    close_sensitivity: Any = None,
+) -> Optional[dict[str, Any]]:
+    """話者音声と同じ名前の LAB があれば、母音口パクの口形列を返す (無ければ None = 音量口パク)。"""
+    return _voice_lab_entry(
+        str(cut.get("audio") or ""),
+        float(cut.get("audioDelaySec") or 0.0),
+        fps=fps, frame_count=frame_count, close_sensitivity=close_sensitivity,
+    )
+
+
+def _voice_lab_entry(
+    audio_rel: str,
+    audio_delay_sec: float,
+    *,
+    fps: int,
+    frame_count: int,
+    close_sensitivity: Any = None,
+) -> Optional[dict[str, Any]]:
+    """セリフ音声 (話者 / 同時に話すキャラ) と同じ名前の LAB から母音口パクの口形列を作る。"""
+    from . import speech_lipsync
+
+    try:
+        audio_path = safe_asset_path(str(audio_rel or ""))
+    except ValueError:
+        return None
+    if not audio_path:
+        return None
+    lab_path = speech_lipsync.lab_path_for_audio(audio_path)
+    if not lab_path.is_file():
+        return None
+    try:
+        phonemes = speech_lipsync.load_lab(lab_path)
+    except OSError as exc:
+        _log.warning("口パク用 LAB を読めません: %s (%s)", lab_path, exc)
+        return None
+    duration = speech_lipsync.audio_duration_cached(audio_path)
+    if not speech_lipsync.lab_matches_audio(phonemes, duration):
+        _log.warning("LAB が音声より長いので口パクに使いません (音声だけ差し替えた?): %s", lab_path)
+        return None
+    shapes = speech_lipsync.lab_shapes_for_cut(
+        phonemes,
+        frame_count=frame_count,
+        fps=float(fps),
+        audio_delay_sec=float(audio_delay_sec or 0.0),
+        close_sensitivity=close_sensitivity,
+    )
+    return {"kind": "midi", "source": "lab", "shapes": shapes}
+
+
+def _voice_levels(
+    audio_rel: str,
+    audio_delay_sec: float,
+    *,
+    fps: int,
+    frame_count: int,
+    lip_sync_config: dict[str, Any],
+    cache_dir: Path,
+    project_id: str,
+) -> Optional[dict[str, Any]]:
+    """同時に話すキャラの声の per-frame 音量 (Float32)。発話ディレイの分は先頭を 0 で埋める
+    (マイナスなら音声のその秒数から読む = 声の頭を詰める)。
+
+    書き出し用 (プレビューは AnalyserNode で実時間に取る)。{url, shape, dtype} か None。
+    """
+    try:
+        audio_path = safe_asset_path(str(audio_rel or ""))
+    except ValueError:
+        return None
+    if not audio_path or not audio_path.exists():
+        return None
+    import hashlib as _hashlib
+
+    delay = float(audio_delay_sec or 0.0)
+    delay_frames = min(frame_count, max(0, int(round(delay * fps))))
+    head_skip_sec = round(max(0.0, -delay), 3)
+    try:
+        mtime = audio_path.stat().st_mtime_ns
+    except OSError:
+        mtime = 0
+    cfg = lip_sync_config or {}
+    key = _hashlib.sha1(
+        json.dumps(
+            [str(audio_path), mtime, delay_frames, head_skip_sec, frame_count, fps,
+             {k: cfg.get(k) for k in sorted(cfg)}],
+            ensure_ascii=False, default=str,
+        ).encode("utf-8")
+    ).hexdigest()[:16]
+    out_dir = cache_dir / "lipsync"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bin_path = out_dir / f"lvv_{key}.bin"
+    if not bin_path.exists():
+        levels: list[float] = []
+        body_frames = frame_count - delay_frames
+        if body_frames > 0:
+            levels = list(audio_volume_by_frame(
+                audio_path, fps, body_frames, cfg, start_sec=head_skip_sec,
+            ) or [])
+            if not levels:
+                return None
+        levels = [0.0] * delay_frames + levels[:max(0, body_frames)]
+        if len(levels) < frame_count:
+            levels += [0.0] * (frame_count - len(levels))
+        tmp = bin_path.with_suffix(".bin.tmp")
+        tmp.write_bytes(struct.pack(f"<{len(levels)}f", *levels))
+        import os as _os
+
+        _os.replace(tmp, bin_path)
+    return {
+        "url": f"/project-cache/{project_id}/lipsync/{bin_path.name}",
+        "shape": [frame_count],
+        "dtype": "float32",
+    }
+
+
+def _co_speaker_lipsync_entries(
+    cut: dict[str, Any],
+    *,
+    speaker_id: str,
+    fps: int,
+    frame_count: int,
+    lip_sync_config: dict[str, Any],
+    cache_dir: Path,
+    project_id: str,
+    with_levels: bool,
+) -> dict[str, dict[str, Any]]:
+    """同時に話すキャラ (cut.coSpeakers) の口パク入力。音声のあるキャラだけ。
+
+    LAB があれば母音口パク (kind=midi, source=lab)、無ければその声の音量
+    (kind=level、trackSrc = 音声のパス。プレビューはその音声要素の AnalyserNode)。
+    """
+    from .scenario import normalize_co_speakers
+
+    close_sensitivity = (lip_sync_config or {}).get("closeSensitivity")
+    out: dict[str, dict[str, Any]] = {}
+    for co in normalize_co_speakers(cut.get("coSpeakers")):
+        cid = co["characterId"]
+        if cid == speaker_id or not co["audio"]:
+            continue
+        lab = _voice_lab_entry(
+            co["audio"], co["audioDelaySec"],
+            fps=fps, frame_count=frame_count, close_sensitivity=close_sensitivity,
+        )
+        if lab:
+            out[cid] = lab
+            continue
+        entry: dict[str, Any] = {"kind": "level", "trackSrc": co["audio"]}
+        if with_levels:
+            levels = _voice_levels(
+                co["audio"], co["audioDelaySec"],
+                fps=fps, frame_count=frame_count, lip_sync_config=lip_sync_config,
+                cache_dir=cache_dir, project_id=project_id,
+            )
+            if levels:
+                entry["levels"] = levels
+        out[cid] = entry
+    return out
+
+
 def compute_cut_lipsync_by_char(
     *,
     cut: dict[str, Any],
@@ -875,8 +1052,13 @@ def compute_cut_lipsync_by_char(
       ``useForLipSync`` + ``lipSyncCharacterIds`` で割り当てたボーカル音源。プレビューは
       trackSrc の AnalyserNode で実時間駆動し、書き出しは levels (Float32) を使う。
 
+    - ``{"kind": "midi", "source": "lab", "shapes": ...}``: 話者音声 (cut.audio) と同じ名前の
+      音素ラベル (``.lab``、VOICEPEAK の書き出し / アプリ内 VOICEVOX 合成) がある話者。
+      形は MIDI と同じ口形列なので、クライアントは同じ経路で描く (speech_lipsync 参照)。
+
     優先順位: そのカットに話者音声 (cut.audio) があれば話者は話者音声 (セリフは
-    カット単位の明示指定なので最優先) > MIDI > キャラ別ボーカル音源。
+    カット単位の明示指定なので最優先。LAB があれば母音口パク、無ければ従来の音量) > MIDI >
+    キャラ別ボーカル音源。口を閉じる量は ``lip_sync_config["closeSensitivity"]``。
     """
     from . import midi_lipsync
     from .scenario import _normalize_bgm_tracks
@@ -886,22 +1068,35 @@ def compute_cut_lipsync_by_char(
     cut_bed_start = float(bed_offset_sec) + cut_start_sec
     cut_total_frames = max(1, int(round(duration_frame * fps / PROJECT_FPS)))
     speaker_has_voice = bool(cut.get("audio"))
+    close_sensitivity = (lip_sync_config or {}).get("closeSensitivity")
+    speaker_entry = _speaker_lab_entry(
+        cut, fps=fps, frame_count=cut_total_frames, close_sensitivity=close_sensitivity,
+    ) if speaker_has_voice and speaker_id else None
+    # 同時に話すキャラの声 (カット単位の明示指定なので、話者音声と同じく MIDI /
+    # キャラ別ボーカルより優先する)。
+    co_entries = _co_speaker_lipsync_entries(
+        cut, speaker_id=speaker_id, fps=fps, frame_count=cut_total_frames,
+        lip_sync_config=lip_sync_config, cache_dir=cache_dir, project_id=project_id,
+        with_levels=with_levels,
+    )
 
     # sceneOverride 経由の live state は未正規化なので、ここで形を揃える。
     bgm_tracks = _normalize_bgm_tracks(scene.get("bgmTracks"))
-    midi_sources: dict[str, list[tuple[dict[str, Any], int]]] = {}
+    midi_sources: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
     level_sources: dict[str, dict[str, Any]] = {}
     for bgm in bgm_tracks:
         midi_cfg = bgm.get("lipSyncMidi")
         if midi_cfg:
             for entry in midi_cfg.get("tracks") or []:
                 for cid in entry.get("characterIds") or []:
-                    midi_sources.setdefault(cid, []).append((bgm, int(entry["index"])))
+                    midi_sources.setdefault(cid, []).append((bgm, entry))
         if bgm.get("useForLipSync"):
             for cid in bgm.get("lipSyncCharacterIds") or []:
                 level_sources.setdefault(cid, bgm)
     if not midi_sources and not level_sources:
-        return {}
+        base = {speaker_id: speaker_entry} if speaker_entry else {}
+        base.update(co_entries)
+        return base
 
     shapes_cache: dict[str, str] = {}
 
@@ -909,10 +1104,10 @@ def compute_cut_lipsync_by_char(
         if character_id in shapes_cache:
             return shapes_cache[character_id]
         per_bgm: list[str] = []
-        by_bgm: dict[int, tuple[dict[str, Any], list[int]]] = {}
-        for bgm, track_index in midi_sources.get(character_id) or []:
-            by_bgm.setdefault(id(bgm), (bgm, []))[1].append(track_index)
-        for bgm, track_indices in by_bgm.values():
+        by_bgm: dict[int, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
+        for bgm, midi_track in midi_sources.get(character_id) or []:
+            by_bgm.setdefault(id(bgm), (bgm, []))[1].append(midi_track)
+        for bgm, midi_tracks in by_bgm.values():
             midi_cfg = bgm["lipSyncMidi"]
             try:
                 midi_path = safe_asset_path(str(midi_cfg.get("src") or ""))
@@ -927,7 +1122,8 @@ def compute_cut_lipsync_by_char(
                 _log.warning("口パク用 MIDI を読めません: %s (%s)", midi_cfg.get("src"), exc)
                 continue
             segments = midi_lipsync.merge_segments(
-                midi_lipsync.track_segments(song, index) for index in track_indices
+                midi_lipsync.track_segments(song, int(t["index"]), close_sensitivity, t.get("language"))
+                for t in midi_tracks
             )
             try:
                 audio_path = safe_asset_path(str(bgm.get("src") or ""))
@@ -1005,10 +1201,14 @@ def compute_cut_lipsync_by_char(
 
     levels_cache: dict[int, Optional[dict[str, Any]]] = {}
     out: dict[str, dict[str, Any]] = {}
+    if speaker_entry:
+        out[speaker_id] = speaker_entry
     for instance_id, character_id in characters:
         if not instance_id or not character_id:
             continue
         if speaker_has_voice and instance_id == speaker_id:
+            continue
+        if instance_id in co_entries:
             continue
         if character_id in midi_sources:
             shapes = midi_shapes_for(character_id)
@@ -1024,6 +1224,7 @@ def compute_cut_lipsync_by_char(
                 if levels_cache[id(bgm)]:
                     entry["levels"] = levels_cache[id(bgm)]
             out[instance_id] = entry
+    out.update(co_entries)
     return out
 
 
@@ -1271,7 +1472,10 @@ def _build_project_mux_command(
     # シーンの長さは書き出し映像と同じ _scene_total_duration で積む。
     from .scenario import _normalize_bed_scope
 
-    bgm_is_project_wide = _normalize_bed_scope(scenario.get("bedScope")).get("bgm") == "project"
+    bgm_is_project_wide = _normalize_bed_scope(scenario.get("bedScope"), scenario.get("projectSettings")).get("bgm") == "project"
+    project_total_sec = sum(
+        _scene_total_duration(s, include_telops=(i == len(scenes) - 1)) for i, s in enumerate(scenes)
+    )
     scene_start_in_export = 0.0
     real_audio = False  # 1 シーンでも実際の音声素材があったか
     for scene_index, scene in enumerate(scenes):
@@ -1311,15 +1515,28 @@ def _build_project_mux_command(
         for cut in scene.get("cuts") or []:
             if not isinstance(cut, dict):
                 continue
-            audio_rel = cut.get("audio")
-            if not audio_rel:
-                continue
-            audio_path = safe_asset_path(audio_rel)
-            if not audio_path or not audio_path.exists():
-                continue
-            cmd += ["-i", str(audio_path)]
-            cut_audio_entries.append((input_count, cut))
-            input_count += 1
+            # メインの話者の声 + 同時に話すキャラの声 (cut.coSpeakers)。同時話者の声は
+            # 同じカット範囲・自分の発話ディレイで重ねる (_build_audio_amix_segments は
+            # startFrame / durationFrame / audioDelaySec だけを見る)。
+            from .scenario import active_co_speakers
+
+            voices: list[tuple[str, dict]] = []
+            if cut.get("audio"):
+                voices.append((str(cut.get("audio")), cut))
+            for co in active_co_speakers(cut):
+                if co["audio"]:
+                    voices.append((co["audio"], {
+                        "startFrame": cut.get("startFrame"),
+                        "durationFrame": cut.get("durationFrame"),
+                        "audioDelaySec": co["audioDelaySec"],
+                    }))
+            for audio_rel, voice_cut in voices:
+                audio_path = safe_asset_path(audio_rel)
+                if not audio_path or not audio_path.exists():
+                    continue
+                cmd += ["-i", str(audio_path)]
+                cut_audio_entries.append((input_count, voice_cut))
+                input_count += 1
 
         # scene-level BGM (useForLipSync=True は出力 mix から除外)
         bgm_entries: list[tuple[int, dict]] = []
@@ -1516,6 +1733,8 @@ def _build_project_mux_command(
             bgm_inputs=bgm_entries,
             video_audio_input_idx=video_audio_input_idx,
             final_label=f"bedmix{scene_index}",
+            # プロジェクト通しの BGM は、フェードもプロジェクトの頭と終わりだけに掛ける。
+            bgm_fade_window=(bgm_bed_offset, project_total_sec) if bgm_is_project_wide else None,
         )
         filter_segments += bed_segments
         if bed_label is None:
@@ -1686,7 +1905,7 @@ def post_export_mux(req: ExportMuxRequest) -> dict:
         # 開始秒も足して「そのカットの時点で鳴っている位置」から切り出す。
         from .scenario import _normalize_bed_scope
 
-        if _normalize_bed_scope(scenario.get("bedScope")).get("bgm") == "project":
+        if _normalize_bed_scope(scenario.get("bedScope"), scenario.get("projectSettings")).get("bgm") == "project":
             scene_start = scene_start_sec_in_project(scenario, str(target_scene.get("id") or ""))
             if scene_start > 0:
                 synthetic_scene["bgmTracks"] = [

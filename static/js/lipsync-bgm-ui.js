@@ -144,6 +144,29 @@ function hint(text) {
   return p;
 }
 
+// 歌詞の言語。空 = 自動 (サーバが歌詞から判定した結果を添えて出す)。
+function buildLyricLanguageField(value, detected, onChange) {
+  const select = document.createElement("select");
+  const names = { ja: "日本語（かな・ローマ字）", en: "英語" };
+  for (const [key, label] of [
+    ["", `自動（${detected === "en" ? "英語" : "日本語"}）`],
+    ["ja", names.ja],
+    ["en", names.en],
+  ]) {
+    const opt = document.createElement("option");
+    opt.value = key;
+    opt.textContent = label;
+    select.append(opt);
+  }
+  select.value = names[value] ? value : "";
+  select.addEventListener("change", () => onChange(select.value));
+  const label = document.createElement("label");
+  label.className = "lip-midi-language";
+  label.title = "英語は発音辞書で単語を音節に分けて口形を決めます";
+  label.append("歌詞の言語", select);
+  return label;
+}
+
 function formatSec(sec) {
   const s = Math.max(0, Number(sec) || 0);
   const m = Math.floor(s / 60);
@@ -372,6 +395,21 @@ export function buildBgmLipSyncSection(track, index, tracks, ctx) {
           ctx.rerender();
           ctx.commit();
         }));
+        // 割り当て済みで歌詞のあるトラックだけ (未割り当てのトラックは保存されない)。
+        if (current && info.lyricCount > 0) {
+          row.append(buildLyricLanguageField(current.language, info.lyricLanguage, (language) => {
+            track.lipSyncMidi = {
+              ...track.lipSyncMidi,
+              tracks: (track.lipSyncMidi?.tracks || []).map((t) => {
+                if (t.index !== info.index) return t;
+                const { language: _old, ...rest } = t;
+                return language ? { ...rest, language } : rest;
+              }),
+            };
+            ctx.rerender();
+            ctx.commit();
+          }));
+        }
         const warnBox = document.createElement("div");
         warnBox.className = "lip-midi-warn";
         row.append(warnBox);
@@ -402,7 +440,7 @@ export function buildBgmLipSyncSection(track, index, tracks, ctx) {
       });
     });
   } else {
-    midiBox.append(hint("ボーカルのノートと歌詞 (かな) が入った MIDI を指定すると、あ・い・う・え・お・ん の口形で口パクします。音量による口パクより優先されます。"));
+    midiBox.append(hint("ボーカルのノートと歌詞 (かな・英語) が入った MIDI を指定すると、あ・い・う・え・お・ん の口形で口パクします。音量による口パクより優先されます。"));
   }
   section.append(midiBox);
   return section;

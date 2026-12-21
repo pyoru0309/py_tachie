@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import threading
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -403,6 +404,10 @@ class PluginInfo:
     # パラメータの値そのもの以外 (トラックに付いた MIDI / パラメータで指定した
     # ファイルの更新時刻など) に解析結果が依存するプラグイン用。
     cache_signature: Callable[[dict[str, Any] | None, dict[str, Any]], str] | None = None
+    # 解析ではない「静的な付帯データ」を JS へ渡すフック ((params, ProjectContext) → dict)。
+    # 戻り値は scene-bundle の ``viz.gl.static`` にそのまま乗る (JSON 化できる値だけ)。
+    # 例: comment_feed がアイコン画像のファイル名 → URL 表を渡す。
+    gl_static_data: Callable[[dict[str, Any], Any], dict[str, Any]] | None = None
 
 
 _DISCOVER_LOCK = threading.Lock()
@@ -421,7 +426,7 @@ def _normalize_param_spec(raw: Any) -> dict[str, Any] | None:
         "label": str(raw.get("label") or key),
         "default": raw.get("default"),
     }
-    for opt in ("min", "max", "step", "options", "placeholder", "hint"):
+    for opt in ("min", "max", "step", "options", "placeholder", "hint", "showWhen", "rows", "help", "snippets"):
         if opt in raw:
             spec[opt] = raw[opt]
     return spec
@@ -501,6 +506,9 @@ def discover_plugins(force: bool = False) -> dict[str, PluginInfo]:
             cache_signature_fn = getattr(module, "cache_signature", None)
             if not callable(cache_signature_fn):
                 cache_signature_fn = None
+            gl_static_data_fn = getattr(module, "gl_static_data", None)
+            if not callable(gl_static_data_fn):
+                gl_static_data_fn = None
             plugins[key] = PluginInfo(
                 key=key,
                 name=name,
@@ -513,6 +521,7 @@ def discover_plugins(force: bool = False) -> dict[str, PluginInfo]:
                 source_mtime_ns=source_mtime_ns,
                 source_slice=bool(getattr(module, "SOURCE_SLICE", True)),
                 cache_signature=cache_signature_fn,
+                gl_static_data=gl_static_data_fn,
             )
         _DISCOVER_CACHE = plugins
         return plugins
@@ -608,6 +617,40 @@ def merge_params(plugin: PluginInfo, user_params: dict[str, Any] | None) -> dict
     if isinstance(user_params, dict):
         for k, v in user_params.items():
             out[str(k)] = v
+    return out
+
+
+def resolve_plugin_images(project_ctx: Any, subdir: str, names: list[str]) -> dict[str, str]:
+    """``assets/<subdir>/`` の画像を ``{ファイル名: URL}`` で返す (プロジェクト → 共通の順)。
+
+    ``gl_static_data`` から使う共通ヘルパ。見つからない名前は結果に含めない。
+    """
+    if not names:
+        return {}
+    from .assets import asset_url
+    from .utils import PROJECT_ROOT as root_dir, relative_to_root
+
+    def nfc(value: str) -> str:
+        return unicodedata.normalize("NFC", value)
+
+    dirs = []
+    project_root = getattr(project_ctx, "root", None)
+    if project_root is not None:
+        dirs.append(project_root / "assets" / subdir)
+    dirs.append(root_dir / "assets" / subdir)
+    # APFS / NTFS (Paragon) では NFD のファイル名で返ることがあるので両辺 NFC で比べる。
+    listings: list[dict[str, Path]] = []
+    for base in dirs:
+        try:
+            listings.append({nfc(child.name): child for child in base.iterdir() if child.is_file()})
+        except OSError:
+            continue
+    out: dict[str, str] = {}
+    for name in names:
+        path = next((entries[nfc(name)] for entries in listings if nfc(name) in entries), None)
+        url = asset_url(relative_to_root(path)) if path is not None else None
+        if url:
+            out[name] = url
     return out
 
 
