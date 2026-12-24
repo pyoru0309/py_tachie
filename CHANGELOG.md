@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-25
+
+右パネルの使いやすさの改善と、不具合の修正です。
+
 ### Changed
 - **右パネルの編集欄を、編集する単位ごとに開閉できるようにしました。** キャラ配置・お芝居・演出の
   各タブで、見出しをクリックすると区切りが開閉します（体の揺れ・揺れピン・頭部リグ・オーラ・雷・
@@ -700,7 +704,8 @@ WebGL → WebSocket → ffmpeg のまま、**ブラウザ内 WebCodecs で H.264
   - キャラクター素材: `maki_py`, `moca_py` (作者: pyoru0309 / 改変自由)
   - 背景・前景・装飾画像・音声: `assets/audio`, `backgrounds`, `foregrounds`, `overlays` (作者: pyoru0309 / 改変自由)
 
-[Unreleased]: https://github.com/pyoru0309/py_tachie/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/pyoru0309/py_tachie/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/pyoru0309/py_tachie/releases/tag/v0.9.1
 [0.9.0]: https://github.com/pyoru0309/py_tachie/releases/tag/v0.9.0
 [0.5.1]: https://github.com/pyoru0309/py_tachie/releases/tag/v0.5.1
 [0.5.0]: https://github.com/pyoru0309/py_tachie/releases/tag/v0.5.0
