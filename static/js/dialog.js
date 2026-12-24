@@ -1058,6 +1058,18 @@ export function commitSceneFromDialog() {
   drawTimeline();
 }
 
+// アセット管理で素材が増減し、再スキャン (manifest の取り直し) が終わったときに届く。
+// シーン設定が開いていれば、素材を選ぶプルダウン (動画背景・BGM の音源と MIDI・
+// ビジュアライザ) を新しい一覧で作り直す。閉じていれば次に開いたときに作られる。
+document.addEventListener("splite:assets-changed", () => {
+  if (!elements.sceneDialog?.open) return;
+  const scene = bedTarget();
+  if (!scene) return;
+  populateAssetSelect(elements.sceneVideoSrc, state.manifest?.videos || [], scene.videoTrack?.src || "");
+  renderSceneBgmList();
+  fillSceneVisualizerSection();
+});
+
 export function renderSceneBgmList() {
   // BGM の追加 / 削除はビジュアライザの音源候補にも効く。
   renderVisualizerAudioOptions();

@@ -2,6 +2,7 @@ import { state } from "./state.js";
 import { elements } from "./elements.js";
 import { escapeHtml, formatSize, formatTimestamp } from "./utils.js";
 import { showToast } from "./toast.js";
+import { resetLipSyncMidiCaches } from "./lipsync-bgm-ui.js";
 import {
   characterIdExists,
   applyIdValidationFeedback,
@@ -27,8 +28,12 @@ let assetManagerDirty = false;
 let projectAudioUnusedOnly = false;
 let projectAudioSelection = new Set();  // rootPath を保持
 
+// 素材を足す / 消す / 戻す / 名前を変えたら呼ぶ。閉じたときの再スキャン予約に加えて、
+// 口パク用 MIDI の一覧 (シーン設定の BGM カードが使う、ページ寿命のキャッシュ) を捨てる。
+// 捨てないと、追加した MIDI が強制リロードまでプルダウンに出なかった。
 export function markAssetManagerDirty() {
   assetManagerDirty = true;
+  resetLipSyncMidiCaches();
 }
 
 export function bindAssets(injectedDeps) {
@@ -1192,7 +1197,11 @@ async function flushAssetManagerCloseRescan() {
     await deps.reloadProjectData();
   } catch (error) {
     console.warn("auto rescan after asset manager close failed", error);
+    return;
   }
+  // 再スキャンは非同期なので、終わる前に開かれた画面 (シーン設定など) は古い一覧で
+  // プルダウンを作っている。完了を知らせて作り直してもらう。
+  document.dispatchEvent(new CustomEvent("splite:assets-changed"));
 }
 
 export function bindAssetManager() {

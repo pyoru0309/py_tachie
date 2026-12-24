@@ -20,6 +20,7 @@ import {
   clearFloatingMenu,
 } from "./popup-menu.js";
 import { initTheme } from "./theme.js";
+import { initPanelFolds } from "./panel-folds.js";
 import {
   attachScenarioCutsAlias,
   bindScenarioNotifier,
@@ -2218,4 +2219,5 @@ async function init() {
 }
 
 initTheme();
+initPanelFolds();
 init();

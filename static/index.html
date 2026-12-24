@@ -306,6 +306,10 @@
         </div>
 
         <section class="control-pane" data-control-pane="character">
+          <div class="panel-fold-toolbar">
+            <button type="button" class="ghost-button compact-action-button" data-fold-all="open" title="このタブの区切りをすべて開く"><span class="msym button-icon" aria-hidden="true">unfold_more</span><span>すべて開く</span></button>
+            <button type="button" class="ghost-button compact-action-button" data-fold-all="close" title="このタブの区切りをすべて閉じる"><span class="msym button-icon" aria-hidden="true">unfold_less</span><span>すべて閉じる</span></button>
+          </div>
           <div class="panel-section">
             <h2>編集中のキャラクター</h2>
             <label>
@@ -329,6 +333,9 @@
                 <span>削除</span>
               </button>
             </div>
+          </div>
+          <details class="panel-section panel-fold" data-fold-id="char-position" open>
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>位置・大きさ</h2></summary>
             <div class="inline-fields">
               <label>
                 X
@@ -388,6 +395,9 @@
               </button>
             </div>
             <p class="asset-hint">配置プリセットは編集中のキャラの X / Y / 拡大率 だけを覚えます。表情プリセットとは独立しているので、適用しても表情・髪型・前面オブジェクトは変わりません。</p>
+          </details>
+          <details class="panel-section panel-fold" data-fold-id="char-expression" open>
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>表情・髪型</h2></summary>
             <div class="inline-fields">
               <label>
                 ベース
@@ -447,10 +457,10 @@
                 <span>削除</span>
               </button>
             </div>
-          </div>
+          </details>
 
-          <div class="panel-section">
-            <h2 id="characterMotionHeader">モーション</h2>
+          <details class="panel-section panel-fold" data-fold-id="char-motion" open>
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2 id="characterMotionHeader">モーション</h2></summary>
             <p class="asset-hint">編集中のキャラに対して動作を設定します (キャラごとに個別保存)。</p>
             <label>
               動作
@@ -595,7 +605,10 @@
               </div>
               <p class="asset-hint">編集中のキャラを開始 (X, Y) から終了 (X, Y) へ補間移動します。座標はキャラの基準位置からの相対オフセット、拡大率はキャラ拡大率に対する乗算係数 (1.0 = 等倍)、透明度・角度は絶対値です。基準 (X, Y) は回転・拡大の中心点 (1920×1080 絶対座標)。「計算」は表示時間の終わりまでを持続フレームに設定します。「指定」ボタンを押すとプレビュー上のクリック/ドラッグで基準点を指定でき、「決定」で確定します。</p>
             </div>
-            <h3 class="motion-subhead">BPM 上下ゆれ</h3>
+          </details>
+          <div class="panel-fold-group" role="presentation">体の動き</div>
+          <details class="panel-section panel-fold" data-fold-id="char-bob">
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>体の揺れ（BPM 上下ゆれ）</h2></summary>
             <div class="inline-fields">
               <label>
                 BPM
@@ -650,7 +663,9 @@
               <span>口パクのときだけ体を揺らす（音声 / MIDI）</span>
             </label>
             <p class="asset-hint">編集中のキャラを、BPM のビートに合わせて上下にゆらします（bob = 浮き沈み）。「範囲を伸び縮みさせる」はキャラ詳細の「体の伸縮範囲」だけを縦に伸縮させ、振幅は範囲の上端が動く量になります。振幅が 0、または BPM が取れないときは無効です。「跳ねる」系は 1 周期のうち「溜め」の割合だけ静止し、拍で跳ねます（リズムを取っているような動き。なめらか＝ふわっと、ジャンプ＝放物線、キック＝素早く上がってゆっくり戻る）。「MIDI から自動検出」は BGM の歌唱判定 MIDI のテンポ（途中のテンポ変更も）に合わせ、リズムの倍率も掛かります（例: 180→220 を半分にすると 90→110）。動作モーションと併用できます。位相はシーン全体で連続します。</p>
-            <h3 class="motion-subhead">髪・衣装の揺れ（揺れピン）</h3>
+          </details>
+          <details class="panel-section panel-fold" data-fold-id="char-sway">
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>髪・衣装の揺れ（揺れピン）</h2></summary>
             <div class="inline-fields">
               <label>
                 揺れの強さ (%)
@@ -658,7 +673,9 @@
               </label>
             </div>
             <p class="asset-hint">キャラ詳細の「揺れピン」で決めた場所（髪・衣装など）を揺らします。100% でキャラ詳細どおり、0% で止まります。揺れピンの無いキャラには効きません。揺れはシーン全体で連続します。</p>
-            <h3 class="motion-subhead">頭の動き（頭部リグ）</h3>
+          </details>
+          <details class="panel-section panel-fold" data-fold-id="char-head">
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>頭の動き（頭部リグ）</h2></summary>
             <div class="inline-fields">
               <label>
                 待機中の見渡し・ゆれ (%)
@@ -690,7 +707,10 @@
               </label>
             </div>
             <p class="asset-hint">キャラ詳細の「頭部リグ」を設定したキャラだけに効くアドバンスド機能です（頭と首から下を分けた PSD が必要）。頭だけを首の支点で回し、待機中は辺りを見渡し、しゃべり出しで小さくうなずきます。向きと傾きはこのカットでの基本の姿勢で、見渡しやうなずきはそれに足されます。動きはシーン全体で連続し、書き出しでも同じになります。</p>
-            <h3 class="motion-subhead">オーラ</h3>
+          </details>
+          <div class="panel-fold-group" role="presentation">キャラ効果</div>
+          <details class="panel-section panel-fold" data-fold-id="char-aura">
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>オーラ</h2></summary>
             <label class="checkbox-row">
               <input id="characterAuraEnabledInput" type="checkbox" />
               <span>オーラを出す</span>
@@ -806,7 +826,9 @@
               </label>
             </div>
             <p class="asset-hint">編集中のキャラの周りにオーラを出します。体の輪郭から外へ広がり、「炎のように立ちのぼる」は上へゆらめき、「鋭く立ちのぼる」は細く尖った光の筋が伸び縮みし、「ふんわり発光」はゆっくり明滅します。「体との間隔」を入れると、体から少し離れたところからオーラが立ちのぼります。「外へ広がる割合」を上げるほど炎・筋が外へ開き、100% で体の中心から放射状になります。「集中線」は同じ向きの細い線を数か所にまとめて出し、黒や白で立体感を足せます。「口パクしているときだけ」は、体の揺れの「口パクのときだけ」と同じ判定（話者音声・キャラ別ボーカルの音量、または歌唱判定 MIDI）で出し入れします（停止中は確認しやすいよう常に表示します）。</p>
-            <h3 class="motion-subhead">雷</h3>
+          </details>
+          <details class="panel-section panel-fold" data-fold-id="char-lightning">
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>雷</h2></summary>
             <label class="checkbox-row">
               <input id="characterLightningEnabledInput" type="checkbox" />
               <span>雷（スパーク）を出す</span>
@@ -902,7 +924,9 @@
               </label>
             </div>
             <p class="asset-hint">キャラの輪郭から外へ伸びる稲妻（または体に沿って「く」の字に曲がり、両端が体に向く稲妻）を、短い時間ずつ光らせます。本数は同時に光る数のめやすで、「1 本が光る時間」と「次に光るまでの間」の割合で実際に見える数が決まります。白い芯と色のにじみで描き、稲妻ごとにキャラの前か後ろに出ます。形は乱数で決まりますが、同じ設定なら書き出しでも同じ絵になります。</p>
-            <h3 class="motion-subhead">光の筋</h3>
+          </details>
+          <details class="panel-section panel-fold" data-fold-id="char-streaks">
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>光の筋</h2></summary>
             <label class="checkbox-row">
               <input id="characterStreaksEnabledInput" type="checkbox" />
               <span>光の筋を出す</span>
@@ -976,7 +1000,9 @@
               </label>
             </div>
             <p class="asset-hint">キャラの体の周りから、細長い光の筋が上へ噴き上がります（気が立ちのぼる表現）。オーラと組み合わせると効果的です。</p>
-            <h3 class="motion-subhead">光の登場・退場</h3>
+          </details>
+          <details class="panel-section panel-fold" data-fold-id="char-light-transition">
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>光の登場・退場</h2></summary>
             <label class="checkbox-row">
               <input id="characterLtInEnabledInput" type="checkbox" />
               <span>登場（光の粒で集まる）</span>
@@ -1116,10 +1142,11 @@
               </button>
             </div>
             <p class="asset-hint">登場・退場・変身の場面で、全身が発光色に光りながら光の粒で集まる／飛び散る効果です。光っている間は元の色は見えません。登場はカットの頭から、退場はカットの終わりから逆算して出ます。変身は、カットを分けて「前のカットで退場 → 次のカット（衣装・表情違い）で登場」にすると作れます。カットを分割すると、前半には登場だけ、後半には退場だけが残ります。</p>
-          </div>
+          </details>
 
-          <div class="panel-section">
-            <h2>キャラを追加</h2>
+          <details class="panel-section panel-fold" data-fold-id="char-add-replace">
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>キャラを追加・置換</h2></summary>
+            <h3 class="motion-subhead">キャラを追加</h3>
             <div class="character-add-row">
               <label class="character-add-select">
                 素材キャラ
@@ -1130,10 +1157,7 @@
                 <span>追加</span>
               </button>
             </div>
-          </div>
-
-          <div class="panel-section">
-            <h2>キャラを置換</h2>
+            <h3 class="motion-subhead">キャラを置換</h3>
             <p class="asset-hint">
               配置済みキャラを別キャラに置換します。X / Y / 拡大率 / 前後関係 / 左右反転 / 白透過は保持され、ベース・表情・髪型は新キャラの初期値に戻ります。
             </p>
@@ -1165,7 +1189,7 @@
                 <pre id="replaceCharacterProgressLog" class="asset-hint" style="max-height:160px;overflow:auto;"></pre>
               </details>
             </div>
-          </div>
+          </details>
 
           <hr class="panel-divider" />
 
@@ -1178,8 +1202,12 @@
         </section>
 
         <section class="control-pane hidden" data-control-pane="dialog">
-          <div class="panel-section">
-            <h2>セリフ</h2>
+          <div class="panel-fold-toolbar">
+            <button type="button" class="ghost-button compact-action-button" data-fold-all="open" title="このタブの区切りをすべて開く"><span class="msym button-icon" aria-hidden="true">unfold_more</span><span>すべて開く</span></button>
+            <button type="button" class="ghost-button compact-action-button" data-fold-all="close" title="このタブの区切りをすべて閉じる"><span class="msym button-icon" aria-hidden="true">unfold_less</span><span>すべて閉じる</span></button>
+          </div>
+          <details class="panel-section panel-fold" data-fold-id="dialog-main" open>
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>セリフ</h2></summary>
             <div class="inline-fields audio-duration-row">
               <label>
                 音声
@@ -1237,6 +1265,9 @@
               <button id="dialogueKerningResetButton" type="button" class="compact-action-button">リセット</button>
               <span id="dialogueKerningReadout" class="indiv-kerning-readout">本文の文字間にカーソルを置いて調整</span>
             </div>
+          </details>
+          <details class="panel-section panel-fold" data-fold-id="dialog-text-style">
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>文字の書式</h2></summary>
             <div class="inline-fields">
               <label>
                 文字サイズ
@@ -1288,6 +1319,9 @@
                 <input id="cutLineSpacingInput" type="number" min="-20" max="80" step="1" />
               </label>
             </div>
+          </details>
+          <details class="panel-section panel-fold" data-fold-id="dialog-text-effects">
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>文字の効果</h2></summary>
             <div class="character-effect-block">
               <label class="checkbox-row">
                 <input id="cutDialogueGlowEnabledInput" type="checkbox" />
@@ -1354,6 +1388,9 @@
                 <span>同一話者に文字設定を一括反映</span>
               </button>
             </div>
+          </details>
+          <details class="panel-section panel-fold" data-fold-id="dialog-box">
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>セリフ枠</h2></summary>
             <div class="inline-fields">
               <label>
                 枠位置
@@ -1399,13 +1436,17 @@
                 <span>文字枠を一括設定</span>
               </button>
             </div>
-          </div>
+          </details>
 
         </section>
 
         <section class="control-pane hidden" data-control-pane="effect">
-          <div class="panel-section">
-            <h2>背景・場面</h2>
+          <div class="panel-fold-toolbar">
+            <button type="button" class="ghost-button compact-action-button" data-fold-all="open" title="このタブの区切りをすべて開く"><span class="msym button-icon" aria-hidden="true">unfold_more</span><span>すべて開く</span></button>
+            <button type="button" class="ghost-button compact-action-button" data-fold-all="close" title="このタブの区切りをすべて閉じる"><span class="msym button-icon" aria-hidden="true">unfold_less</span><span>すべて閉じる</span></button>
+          </div>
+          <details class="panel-section panel-fold" data-fold-id="effect-background" open>
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>背景・場面</h2></summary>
             <div class="inline-fields">
               <label>
                 前景
@@ -1530,10 +1571,10 @@
                 <span>背景・場面を一括適用</span>
               </button>
             </div>
-          </div>
+          </details>
 
-          <div class="panel-section">
-            <h2>ケンバーンズ（シーン全体のズーム・パン）</h2>
+          <details class="panel-section panel-fold" data-fold-id="effect-ken-burns">
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>ケンバーンズ（シーン全体のズーム・パン）</h2></summary>
             <label class="checkbox-row">
               <input id="kenBurnsEnabledInput" type="checkbox" />
               ケンバーンズを有効にする
@@ -1592,10 +1633,10 @@
               </button>
             </div>
             <p class="asset-hint">カットの先頭から末尾までをかけて、シーン全体（背景・前景・キャラ・動画レイヤー・ビジュアライザー）をゆっくり拡大・移動させます。セリフ枠とテロップは対象外で、画面に固定されたままです。<br>拡大率は画面中央を基準にした倍率（1.0 = 等倍）、X / Y は平行移動量（px。X を正にすると絵が右へ動きます）です。ズームアウト（例: 1.2 → 1.0）では画面端に余白が出るため、上の「前景 / 背景 拡大率」であらかじめ大きめに敷いてください。</p>
-          </div>
+          </details>
 
-          <div class="panel-section">
-            <h2>トランジション（カット入り）</h2>
+          <details class="panel-section panel-fold" data-fold-id="effect-transition">
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>トランジション（カット入り）</h2></summary>
             <div class="inline-fields">
               <label>
                 種類
@@ -1628,10 +1669,10 @@
             </div>
             <p class="asset-hint scene-transition-override-note" id="cutTransitionOverriddenNote" hidden>このカットはシーンの先頭です。<strong>シーン設定の「シーン入りトランジション」が優先される</strong>ため、ここの設定は使われません。</p>
             <p class="asset-hint">直前カットの末尾と このカットの先頭で、効果時間を半分ずつシェアしてつなぎます（境界をまたぐので両カットが動いたまま切り替わります）。先頭カットでは「ホワイトアウト＝白から」「ブラックアウト＝黒から」のフェードインになります。<br>発話ディレイは、このカットの話者音声を冒頭から指定秒だけ遅らせます（トランジション中に声が出始める不自然さを避けるのに使います）。マイナスにすると声の頭を詰めます（音声をその秒数ぶん途中から鳴らします。冒頭の無音を飛ばすときなどに）。</p>
-          </div>
+          </details>
 
-          <div class="panel-section">
-            <h2>キャラクター</h2>
+          <details class="panel-section panel-fold" data-fold-id="effect-character">
+            <summary class="panel-fold-summary"><span class="msym panel-fold-icon" aria-hidden="true">expand_more</span><h2>キャラクター効果</h2></summary>
             <p class="asset-hint">このカットに登場するキャラクター全員に適用されます</p>
             <div class="character-effect-block">
               <label class="checkbox-row">
@@ -1716,7 +1757,7 @@
                 <span>キャラクター効果を一括適用</span>
               </button>
             </div>
-          </div>
+          </details>
         </section>
 
         <section class="control-pane hidden" data-control-pane="telop">
