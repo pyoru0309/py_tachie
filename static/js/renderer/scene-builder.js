@@ -21,7 +21,7 @@ import * as THREE from "three";
 
 import * as _kitBg from "/static/js/visualizers/_kit.js";
 import { CANVAS_WIDTH, CANVAS_HEIGHT } from "./core.js";
-import { loadTexture, releaseTexture } from "./texture-cache.js";
+import { loadTexture, releaseTexture, texturePixelSource } from "./texture-cache.js";
 import {
   createSilhouettePass,
   bindSilhouetteLayers,
@@ -1306,7 +1306,7 @@ async function buildCharacter(scene, char, charIndex, urls, characterEffects, ch
     for (const mesh of bodyMeshes) setupLightBodyMaterial(mesh.material, ltCfg, w, h);
     const points = sampleBodyPoints(
       [hairBackTex, rigBackHairTex, underTex, rigHeadUnderTex, hairBangsTex, overTex, rigHeadOverTex]
-        .map((tex) => tex?.image)
+        .map(texturePixelSource)
         .filter(Boolean),
       w, h, ltCfg, charIndex + 1,
     );
@@ -1468,7 +1468,7 @@ async function buildCharacter(scene, char, charIndex, urls, characterEffects, ch
   let sparks = null;
   if (lightningCfg || streaksCfg) {
     const outline = extractOutline(
-      [underTex?.image, overTex?.image, hairBackTex?.image, hairBangsTex?.image].filter(Boolean), w, h, { flipX },
+      [underTex, overTex, hairBackTex, hairBangsTex].map(texturePixelSource).filter(Boolean), w, h, { flipX },
     );
     sparks = createCharSparks({
       lightning: lightningCfg,
@@ -2389,6 +2389,8 @@ export async function buildScene(
     setTransition,
     token,
     meshes,
+    // この scene が読み込んだ画像の URL。プレビューが先に GPU へ載せておくのに使う (warmSceneTextures)。
+    textureUrls: urls,
     // ケンバーンズ適用後の world 変換 (画面座標 = scale * シーン座標 + offset)。
     // preview のキャラ pick / ドラッグが逆変換に使う。
     getWorldTransform: () => worldTransform,

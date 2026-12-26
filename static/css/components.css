@@ -4616,6 +4616,28 @@ details.panel-fold[open] > .panel-fold-summary {
   grid-template-columns: 18px auto;
 }
 
+.lip-midi-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lip-midi-slot + .lip-midi-slot {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.lip-midi-slot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.lip-midi-add {
+  align-self: flex-start;
+}
+
 .lip-midi-file-row {
   display: flex;
   align-items: flex-end;

@@ -11,9 +11,13 @@ v1 (Pillow フル描画) パイプラインは撤去済み。本 module は以�
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import textwrap
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -843,6 +847,163 @@ def _load_preview_layer(project_root: Path, rel_path: str | None, remove_white: 
     return layer
 
 
+@dataclass(frozen=True)
+class PreviewPlate:
+    """scene-bundle が GL texture として使う板 1 枚の焼き方。``key`` は中身を決める入力のハッシュ。
+
+    ``blank`` = True は「空の板へ paths を順に重ねる」、False は「1 枚の素材をそのまま使う」
+    (= 素材が無ければ板も無い)。
+    """
+
+    paths: tuple[str, ...]
+    blank: bool
+    key: str
+
+
+@lru_cache(maxsize=4096)
+def _image_size_cached(path: str, mtime_ns: int, size: int) -> tuple[int, int]:
+    with Image.open(path) as source:
+        return source.size
+
+
+def plan_preview_layers(
+    project_root: Path,
+    character_request: CharacterRequest,
+    eye_variant_paths: dict[str, str | None],
+    mouth_variant_paths: dict[str, str | None],
+    is_speaker: bool,
+    inactive_opacity: float,
+    head_rig: dict[str, Any] | None = None,
+    hair_split: bool = False,
+    version: int = 0,
+) -> dict[str, Any]:
+    """bake_preview_layers が焼く板の一覧を、画素を読まずに組み立てる (読むのは PNG ヘッダと stat だけ)。
+
+    板の ``key`` は「重ねる素材のパス・更新時刻・サイズ、重ね順、板の大きさ、白抜き、減光」だけから
+    作る。カットや座標・セリフが違っても絵が同じなら同じ key になるので、焼いた PNG も GPU の
+    テクスチャもカットをまたいで共有できる (カットごとに別名で焼くと、切り替えのたびに
+    全レイヤーのデコードと GPU 転送が走り、高解像度のキャラが並ぶと再生が止まる)。
+    焼き方を変えたら呼び出し側の ``version`` を上げること。
+    """
+    req = character_request
+    rig_head = (head_rig or {}).get("headPath")
+    files: dict[str, tuple[Path, int, int] | None] = {}
+
+    def file_of(rel: str | None) -> tuple[Path, int, int] | None:
+        if not rel:
+            return None
+        if rel not in files:
+            full = asset_path(project_root, rel)
+            try:
+                st = full.stat() if full else None
+                files[rel] = (full, st.st_mtime_ns, st.st_size) if st else None
+            except FileNotFoundError:
+                files[rel] = None
+        return files[rel]
+
+    layer_size = (1024, 1536)
+    for rel in (
+        req.back_hair, req.base, req.cheek, req.bangs, *(req.fronts or []),
+        *eye_variant_paths.values(), *mouth_variant_paths.values(), rig_head,
+    ):
+        found = file_of(rel)
+        if found:
+            size = _image_size_cached(str(found[0]), found[1], found[2])
+            if size[0] * size[1] > layer_size[0] * layer_size[1]:
+                layer_size = size
+
+    dim = None if is_speaker else max(0.0, min(1.0, float(inactive_opacity)))
+    if dim is not None and dim >= 1.0:
+        dim = None
+
+    def plate(rels: Iterable[str | None], blank: bool) -> PreviewPlate | None:
+        paths = tuple(rel for rel in rels if file_of(rel))
+        if not paths and not blank:
+            return None
+        recipe = json.dumps(
+            [version, layer_size, bool(req.remove_white), dim, blank,
+             [[rel, files[rel][1], files[rel][2]] for rel in paths]],
+            ensure_ascii=False,
+        )
+        return PreviewPlate(paths, blank, hashlib.sha1(recipe.encode("utf-8")).hexdigest()[:20])
+
+    back_hair, bangs = req.back_hair, req.bangs
+    hair: dict[str, PreviewPlate] | None = None
+    if hair_split:
+        hair = {}
+        if (bangs_plate := plate([bangs], False)) is not None:
+            hair["bangs"] = bangs_plate
+        bangs = None  # 以降の under / over / 頭の板には焼かない
+        if not rig_head:
+            if (back_plate := plate([back_hair], False)) is not None:
+                hair["backHair"] = back_plate
+            back_hair = None
+
+    fronts = list(req.fronts or [])
+    bangs_low = bangs if req.eye_above_bangs else None
+    bangs_high = None if req.eye_above_bangs else bangs
+    rig: dict[str, PreviewPlate] | None = None
+    if rig_head:
+        front_is_head = (head_rig or {}).get("frontRole") == "head"
+        rig = {
+            "backHair": plate([back_hair], True),
+            "headUnder": plate([rig_head, req.cheek, bangs_low], True),
+            "headOver": plate([bangs_high, *(fronts if front_is_head else [])], True),
+        }
+        under = plate([req.base], True)
+        over = plate([] if front_is_head else fronts, True)
+    else:
+        # 後ろ髪は最下層 (base よりも下)。
+        under = plate([back_hair, req.base, req.cheek, bangs_low], True)
+        over = plate([bangs_high, *fronts], True)
+
+    return {
+        "layerSize": layer_size,
+        "removeWhite": bool(req.remove_white),
+        "dim": dim,
+        "under": under,
+        "over": over,
+        "eyes": {key: plate([rel], False) for key, rel in eye_variant_paths.items()},
+        "mouths": {key: plate([rel], False) for key, rel in mouth_variant_paths.items()},
+        "rig": rig,
+        "hair": hair,
+    }
+
+
+class PreviewPlateBaker:
+    """plan_preview_layers の板を 1 枚ずつ画像にする。同じ素材は 1 回だけ読む。"""
+
+    def __init__(self, project_root: Path, plan: dict[str, Any]) -> None:
+        self._root = project_root
+        self._size = plan["layerSize"]
+        self._remove_white = plan["removeWhite"]
+        self._dim = plan["dim"]
+        self._loaded: dict[str, Image.Image | None] = {}
+
+    def _load(self, rel: str) -> Image.Image | None:
+        if rel not in self._loaded:
+            self._loaded[rel] = _load_preview_layer(self._root, rel, self._remove_white, self._size)
+        return self._loaded[rel]
+
+    def bake(self, plate: PreviewPlate | None) -> Image.Image | None:
+        if plate is None:
+            return None
+        if plate.blank:
+            image = Image.new("RGBA", self._size, (0, 0, 0, 0))
+            for rel in plate.paths:
+                layer = self._load(rel)
+                if layer is not None:
+                    image.alpha_composite(layer, (0, 0))
+        else:
+            image = self._load(plate.paths[0])
+            # 同じ素材を複数の板が使う。dim_character はその場で書き換えるのでコピーしてから。
+            if image is not None and self._dim is not None:
+                image = image.copy()
+        if image is not None and self._dim is not None:
+            image = dim_character(image, self._dim)
+        return image
+
+
 def bake_preview_layers(
     project_root: Path,
     character_request: CharacterRequest,
@@ -870,135 +1031,24 @@ def bake_preview_layers(
 
     色フィルタは v2 では shader 側で適用するため、ここでは焼き込まない。
     """
-    candidate_rels: list[str | None] = [
-        character_request.back_hair,
-        character_request.base,
-        character_request.cheek,
-        character_request.bangs,
-        *(character_request.fronts or []),
-        *eye_variant_paths.values(),
-        *mouth_variant_paths.values(),
-        (head_rig or {}).get("headPath"),
-    ]
-    layer_size = (1024, 1536)
-    for rel in candidate_rels:
-        if not rel:
-            continue
-        full = asset_path(project_root, rel)
-        if full and full.exists():
-            with Image.open(full) as source:
-                if source.width * source.height > layer_size[0] * layer_size[1]:
-                    layer_size = source.size
+    plan = plan_preview_layers(
+        project_root, character_request, eye_variant_paths, mouth_variant_paths,
+        is_speaker, inactive_opacity, head_rig=head_rig, hair_split=hair_split,
+    )
+    bake = PreviewPlateBaker(project_root, plan).bake
 
-    rw = character_request.remove_white
-    back_hair = _load_preview_layer(project_root, character_request.back_hair, rw, layer_size)
-    base = _load_preview_layer(project_root, character_request.base, rw, layer_size)
-    cheek = _load_preview_layer(project_root, character_request.cheek, rw, layer_size)
-    bangs = _load_preview_layer(project_root, character_request.bangs, rw, layer_size)
-    hair_layers: dict[str, Image.Image] | None = None
-    if hair_split:
-        hair_layers = {}
-        if bangs is not None:
-            hair_layers["bangs"] = bangs
-            bangs = None  # 以降の under / over / 頭の板には焼かない
-        if back_hair is not None and not (head_rig and head_rig.get("headPath")):
-            hair_layers["backHair"] = back_hair
-            back_hair = None
-    front_layers = [
-        layer
-        for rel in (character_request.fronts or [])
-        if (layer := _load_preview_layer(project_root, rel, rw, layer_size)) is not None
-    ]
-
-    rig_layers: dict[str, Image.Image] | None = None
-    if head_rig and head_rig.get("headPath"):
-        head = _load_preview_layer(project_root, head_rig.get("headPath"), rw, layer_size)
-        front_is_head = head_rig.get("frontRole") == "head"
-        rig_back = Image.new("RGBA", layer_size, (0, 0, 0, 0))
-        if back_hair is not None:
-            rig_back.alpha_composite(back_hair, (0, 0))
-        under = Image.new("RGBA", layer_size, (0, 0, 0, 0))
-        if base is not None:
-            under.alpha_composite(base, (0, 0))
-        head_under = Image.new("RGBA", layer_size, (0, 0, 0, 0))
-        if head is not None:
-            head_under.alpha_composite(head, (0, 0))
-        if cheek is not None:
-            head_under.alpha_composite(cheek, (0, 0))
-        if character_request.eye_above_bangs and bangs is not None:
-            head_under.alpha_composite(bangs, (0, 0))
-        head_over = Image.new("RGBA", layer_size, (0, 0, 0, 0))
-        if not character_request.eye_above_bangs and bangs is not None:
-            head_over.alpha_composite(bangs, (0, 0))
-        over = Image.new("RGBA", layer_size, (0, 0, 0, 0))
-        for layer in front_layers:
-            (head_over if front_is_head else over).alpha_composite(layer, (0, 0))
-        rig_layers = {"backHair": rig_back, "headUnder": head_under, "headOver": head_over}
-    else:
-        under = Image.new("RGBA", layer_size, (0, 0, 0, 0))
-        # 後ろ髪は最下層 (base よりも下)。Phase 1 で back_hair カテゴリを追加。
-        if back_hair is not None:
-            under.alpha_composite(back_hair, (0, 0))
-        if base is not None:
-            under.alpha_composite(base, (0, 0))
-        if cheek is not None:
-            under.alpha_composite(cheek, (0, 0))
-        if character_request.eye_above_bangs and bangs is not None:
-            under.alpha_composite(bangs, (0, 0))
-
-        over = Image.new("RGBA", layer_size, (0, 0, 0, 0))
-        if not character_request.eye_above_bangs and bangs is not None:
-            over.alpha_composite(bangs, (0, 0))
-        for layer in front_layers:
-            over.alpha_composite(layer, (0, 0))
-
-    # 同じ PNG が複数キーに割り当たる (「口開け」が open と あ を兼ねる等) ことが多いので
-    # パス単位で 1 回だけ読む。dim_character は新しい Image を返すので共有しても安全。
-    loaded: dict[str, Image.Image | None] = {}
-
-    def load_variant(rel: str | None) -> Image.Image | None:
-        if not rel:
-            return None
-        if rel not in loaded:
-            loaded[rel] = _load_preview_layer(project_root, rel, rw, layer_size)
-        return loaded[rel]
-
-    eye_layers: dict[str, Image.Image | None] = {
-        key: load_variant(rel) for key, rel in eye_variant_paths.items()
-    }
-    mouth_layers: dict[str, Image.Image | None] = {
-        key: load_variant(rel) for key, rel in mouth_variant_paths.items()
-    }
-
-    if not is_speaker:
-        opacity = max(0.0, min(1.0, float(inactive_opacity)))
-        if opacity < 1.0:
-            under = dim_character(under, opacity)
-            over = dim_character(over, opacity)
-            if rig_layers:
-                rig_layers = {key: dim_character(layer, opacity) for key, layer in rig_layers.items()}
-            if hair_layers:
-                # bangs / back_hair は読み込んだ Image そのもの (ほかでは使っていない) なので、その場で暗くしてよい。
-                hair_layers = {key: dim_character(layer, opacity) for key, layer in hair_layers.items()}
-            # dim_character は引数をその場で書き換える。load_variant で同じ Image を
-            # 複数キーが共有しているので、コピーしてから暗くする (二重適用防止)。
-            for key, layer in eye_layers.items():
-                if layer is not None:
-                    eye_layers[key] = dim_character(layer.copy(), opacity)
-            for key, layer in mouth_layers.items():
-                if layer is not None:
-                    mouth_layers[key] = dim_character(layer.copy(), opacity)
+    def bake_all(plates: dict[str, PreviewPlate | None] | None) -> dict[str, Image.Image | None] | None:
+        return None if plates is None else {key: bake(plate) for key, plate in plates.items()}
 
     return {
-        "layerSize": layer_size,
-        "under": under,
-        "over": over,
-        "eyes": eye_layers,
-        "mouths": mouth_layers,
-        "rig": rig_layers,
-        "hair": hair_layers,
+        "layerSize": plan["layerSize"],
+        "under": bake(plan["under"]),
+        "over": bake(plan["over"]),
+        "eyes": bake_all(plan["eyes"]),
+        "mouths": bake_all(plan["mouths"]),
+        "rig": bake_all(plan["rig"]),
+        "hair": bake_all(plan["hair"]),
     }
-
 
 
 def character_request_from_payload(payload: dict[str, Any], fallback: dict[str, Any] | None = None) -> CharacterRequest:

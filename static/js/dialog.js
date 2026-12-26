@@ -1272,6 +1272,7 @@ export function addSceneBgmTrack() {
     useForLipSync: false,
     lipSyncCharacterIds: [],
     lipSyncMidi: null,
+    lipSyncMidiExtra: [],
     showInMeter: false,
     loop: false,
   });

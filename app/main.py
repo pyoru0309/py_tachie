@@ -31,7 +31,9 @@ from .compositor import (
     CANVAS_SIZE,
     apply_idle_motion_to_payload,
     apply_shake_to_payload,
-    bake_preview_layers,
+    PreviewPlate,
+    PreviewPlateBaker,
+    plan_preview_layers,
     compute_dialogue_layout,
     is_transparent_background,
     request_from_payload,
@@ -2750,10 +2752,6 @@ def resolve_payload_paths(payload: dict[str, Any], manifest: dict[str, Any]) -> 
     return out
 
 
-def _preview_layer_safe_id(value: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]+", "_", str(value or ""))
-
-
 def _clamp_animation_fps(value: Any, fallback: int = 12) -> int:
     """ライブプレビューのアニメ fps。manifest の characterAnimationFps と揃える。"""
     try:
@@ -3003,6 +3001,30 @@ def _scene_start_sec_for_cut(
 _PREVIEW_BAKE_VERSION = 2
 
 
+# 板の書き込みロック。キー数は固定 (ハッシュの先頭で振り分け) なので溜まらない。
+_PREVIEW_PLATE_LOCKS = tuple(threading.Lock() for _ in range(64))
+
+
+def _preview_plate_lock(key: str) -> threading.Lock:
+    return _PREVIEW_PLATE_LOCKS[int(key[:4], 16) % len(_PREVIEW_PLATE_LOCKS)]
+
+
+def _save_preview_plate(image: Image.Image, path: Path) -> None:
+    """キャラの板を PNG で書く。tmp に書いて os.replace するので「exists() なら必ず完成版」。
+
+    final path に直接書くと、別リクエストが書きかけを配信して Content-Length 不整合になる。
+    localhost で配って GPU に 1 回載せるだけの一時ファイルなので、圧縮率より速度を取る (level 1)。
+    """
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}-{threading.get_ident()}-{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        # 拡張子が .tmp なので format は明示する (Pillow は拡張子から推測する)。
+        image.save(tmp_path, format="PNG", compress_level=1)
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def _stable_payload_token(
     payload: dict[str, Any],
     *,
@@ -3042,10 +3064,10 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
       ブラウザ側 (three.js / canvas2d) で適用する。
     - 背景・前景は元素材の asset URL を ``background.assetUrl`` / ``foreground.assetUrl``
       で渡す。
-    - token は payload + manifest mtime の SHA1 16 桁ハッシュなので、state が同じなら
-      同じファイル名を使い回す (= ブラウザ HTTP cache / preview/*.png 再利用)。
-    - キャラレイヤー PNG (`under_`, `over_`, `eye_*`, `mouth_*`) は v2 が GL texture
-      として使うため ``bake_preview_layers`` で焼き続ける (色フィルタは適用しない)。
+    - token は payload + manifest mtime の SHA1 16 桁ハッシュ。state が同じかの判定
+      (= ブラウザ側の SceneInstance 再利用) に使う。
+    - キャラレイヤー PNG は token ではなく中身のハッシュで名付ける (``plate_<key>.png``、
+      ``compositor.plan_preview_layers``)。同じ絵はカットをまたいで 1 ファイルを共有する。
     - visualizer は GL plugin (gl_data_streams + GL_MODULE) のみ対応。
     """
     ctx = ctx or current_project()
@@ -3345,180 +3367,50 @@ def _build_scene_payload(payload: dict[str, Any], ctx=None) -> dict[str, Any]:
             or character_request.id == speaker_id
             or character_request.id in co_speaker_ids
         )
-        char_safe = _preview_layer_safe_id(character_request.id) or "char"
-        base_prefix = f"{token}_{char_safe}"
-
-        # 「全レイヤーが既存ファイル」なら bake 自体を skip (token は state hash なので
-        # 既存ファイルは内容も同一)。Pillow による焼き込みは ~20-50ms × キャラ数 ×
-        # カット切替の度にかかるので、cached re-use の効果は大きい。
-        # サイズは under.png のヘッダから取り直す。
-        expected_suffixes = [
-            "under", "over",
-            "eye_open", "eye_half", "eye_closed",
-            "mouth_default", "mouth_closed", "mouth_mid", "mouth_open",
-        ]
-        # cache hit 判定:
-        #   1) under は常に必須。
-        #   2) mouth_default も常に必須 (= カット選択の口)。
-        #   3) flag 付きで variant path が存在するキー (例: blinkHalf を立てた eye)
-        #      は対応 PNG が無いとフラグ編集後に表示できないので追加 check。
-        #   これにより層エディタで flag を増やした直後の cut でも、不足ファイルが
-        #   検出されて bake が走る。
-        cache_check_suffixes = ["under", "mouth_default"]
-        if head_rig_bake:
-            cache_check_suffixes.append("rig_head_under")
-        if hair_split:
-            # 前髪・後ろ髪が無いキャラもあるので、焼いた印のファイルで判定する。
-            cache_check_suffixes.append("hair_done")
-        for variant_key, suffix in (
-            ("eye_half", "eye_half"),
-            ("eye_closed", "eye_closed"),
-            ("mouth_closed", "mouth_closed"),
-            ("mouth_mid", "mouth_mid"),
-            ("mouth_open", "mouth_open"),
-            *((f"mouth_{v}", f"mouth_{v}") for v in MOUTH_VOWEL_FLAGS),
-        ):
-            if layers_meta.get(variant_key):
-                cache_check_suffixes.append(suffix)
-        all_exist = all(
-            (preview_root / f"{base_prefix}_{s}.png").exists()
-            for s in cache_check_suffixes
+        # 板 (PNG) のファイル名は中身のハッシュ (compositor.plan_preview_layers)。token (カットの state 全体)
+        # とは独立で、座標・セリフ・カットが違っても絵が同じなら同じファイル = 同じ URL になる。
+        # サーバは同じ絵を 1 回しか焼かず、ブラウザは GPU に載せたテクスチャをカットをまたいで使い回せる。
+        # 色フィルタは shader 側で適用するため、ここでは焼き込まない。
+        _t_bake0 = _perf()
+        plan = plan_preview_layers(
+            PROJECT_ROOT,
+            character_request,
+            eye_variants,
+            mouth_variants,
+            is_speaker,
+            request.inactive_character_opacity,
+            head_rig=head_rig_bake,
+            hair_split=hair_split,
+            version=_PREVIEW_BAKE_VERSION,
         )
+        baker = PreviewPlateBaker(PROJECT_ROOT, plan)
 
-        if all_exist:
-            # 焼き込みスキップ。URL だけ返却 (一部 layer が存在しないケースは個別チェックで)。
-            def url_or_none(suffix: str) -> str | None:
-                p = preview_root / f"{base_prefix}_{suffix}.png"
-                return cache_url(f"preview/{p.name}") if p.exists() else None
-            under_url = url_or_none("under")
-            over_url = url_or_none("over")
-            # フラグから外された variant (= layers_meta が None) の旧キャッシュ PNG は
-            # 残っていても URL を返さない。これでフラグ編集の取り消しが即時反映される。
-            eye_urls = {
-                "open": url_or_none("eye_open") if layers_meta.get("eye_open") else None,
-                "half": url_or_none("eye_half") if layers_meta.get("eye_half") else None,
-                "closed": url_or_none("eye_closed") if layers_meta.get("eye_closed") else None,
-            }
-            mouth_urls = {
-                "default": url_or_none("mouth_default") if layers_meta.get("mouth_default") else None,
-                "closed": url_or_none("mouth_closed") if layers_meta.get("mouth_closed") else None,
-                "mid": url_or_none("mouth_mid") if layers_meta.get("mouth_mid") else None,
-                "open": url_or_none("mouth_open") if layers_meta.get("mouth_open") else None,
-            }
-            for _vowel in MOUTH_VOWEL_FLAGS:
-                if layers_meta.get(f"mouth_{_vowel}"):
-                    mouth_urls[_vowel] = url_or_none(f"mouth_{_vowel}")
-            rig_urls = (
-                {
-                    "backHair": url_or_none("rig_back_hair"),
-                    "headUnder": url_or_none("rig_head_under"),
-                    "headOver": url_or_none("rig_head_over"),
-                }
-                if head_rig_bake else None
-            )
-            hair_urls = (
-                {"backHair": url_or_none("hair_back"), "bangs": url_or_none("hair_bangs")}
-                if hair_split else None
-            )
-            _t_bake0 = _perf()
-            with Image.open(preview_root / f"{base_prefix}_under.png") as img:
-                layer_w, layer_h = img.size
-            _bake_ms_acc += (_perf() - _t_bake0) * 1000.0
-        else:
-            # color filter は v2 では shader 側で適用するため、ここでは焼き込まない。
-            _t_bake0 = _perf()
-            baked = bake_preview_layers(
-                PROJECT_ROOT,
-                character_request,
-                eye_variants,
-                mouth_variants,
-                is_speaker,
-                request.inactive_character_opacity,
-                head_rig=head_rig_bake,
-                hair_split=hair_split,
-            )
-            _bake_ms_acc += (_perf() - _t_bake0) * 1000.0
+        def plate_url(plate: PreviewPlate | None) -> str | None:
+            if plate is None:
+                return None
+            path = preview_root / f"plate_{plate.key}.png"
+            if not path.exists():
+                # 先読みで隣り合うカットが同時に来ても、同じ板を二重に焼かない。
+                with _preview_plate_lock(plate.key):
+                    if not path.exists():
+                        _save_preview_plate(baker.bake(plate), path)
+            return cache_url(f"preview/{path.name}")
 
-            def save_layer(image, suffix: str) -> str | None:
-                if image is None:
-                    return None
-                file_name = f"{base_prefix}_{suffix}.png"
-                path = preview_root / file_name
-                # stable token なので、既存ファイルへの上書きは内容も同一: skip。
-                # ★ 並列 race 対策: final path に直接 image.save すると、別の scene-bundle
-                # リクエストが「既に exists」と判定して URL を返し、FileResponse が
-                # 「保存途中で stat 時より長くなったファイル」を配信し、Uvicorn が
-                # Content-Length 不整合で RuntimeError を投げる、というローカル競合が
-                # 起きる。tmp file に書いてから os.replace で atomic rename することで、
-                # 「exists() == True なファイルは必ず完成版」を保証する。
-                if not path.exists():
-                    # tmp 名は pid + thread + uuid で衝突回避。並列 worker が同じ
-                    # 最終 path を狙っても、それぞれ別 tmp に書いて最後の replace が勝つ。
-                    # ★ Pillow の Image.save() は拡張子から format を推測するため
-                    # ``.tmp`` 拡張子のままだと未知 format でエラーになる。format="PNG"
-                    # を明示して、Pillow が拡張子を見ないようにする。
-                    tmp_name = f".{path.name}.{os.getpid()}-{threading.get_ident()}-{uuid.uuid4().hex[:8]}.tmp"
-                    tmp_path = path.with_name(tmp_name)
-                    try:
-                        # ★ 高速 PNG エンコード: これらは localhost で配信し GL texture に
-                        #   1 回 upload するだけの一時キャッシュなので、圧縮率は無関係で
-                        #   エンコード速度が支配的。zlib 既定 (compress_level=6) は重く、
-                        #   キャッシュミス時に 1920×1080 RGBA × レイヤー数 × カット数の
-                        #   PNG encode が書き出しの最大サーバコストになっていた
-                        #   (GL: char組立=20.2s の正体)。level=1 で encode を数倍速くする
-                        #   (ファイルは多少大きいが localhost なので影響なし)。
-                        image.save(tmp_path, format="PNG", compress_level=1)
-                        # os.replace は POSIX で atomic。同名 file がもう存在していても
-                        # 上書きする。先に同名 final が出来ていれば、自分の tmp は捨てて
-                        # 既存を使う (先勝ち)。
-                        if path.exists():
-                            try:
-                                tmp_path.unlink()
-                            except OSError:
-                                pass
-                        else:
-                            os.replace(tmp_path, path)
-                    except Exception:
-                        # 書き込み中断時は tmp を掃除して例外を再 raise。
-                        try:
-                            tmp_path.unlink()
-                        except OSError:
-                            pass
-                        raise
-                return cache_url(f"preview/{file_name}")
+        def plate_urls(plates: dict[str, PreviewPlate | None]) -> dict[str, str | None]:
+            return {key: plate_url(plate) for key, plate in plates.items()}
 
-            under_url = save_layer(baked["under"], "under")
-            over_url = save_layer(baked["over"], "over")
-            eye_urls = {
-                key: save_layer(image, f"eye_{key}")
-                for key, image in baked["eyes"].items()
-            }
-            mouth_urls = {
-                key: save_layer(image, f"mouth_{key}")
-                for key, image in baked["mouths"].items()
-            }
-            rig_baked = baked.get("rig")
-            rig_urls = (
-                {
-                    "backHair": save_layer(rig_baked["backHair"], "rig_back_hair"),
-                    "headUnder": save_layer(rig_baked["headUnder"], "rig_head_under"),
-                    "headOver": save_layer(rig_baked["headOver"], "rig_head_over"),
-                }
-                if rig_baked else None
-            )
-            hair_baked = baked.get("hair")
-            hair_urls = None
-            if hair_split:
-                hair_urls = {
-                    "backHair": save_layer((hair_baked or {}).get("backHair"), "hair_back"),
-                    "bangs": save_layer((hair_baked or {}).get("bangs"), "hair_bangs"),
-                }
-                # 焼いた印 (中身は空の 1px)。髪が無いキャラでもキャッシュ判定できるように。
-                save_layer(Image.new("RGBA", (1, 1), (0, 0, 0, 0)), "hair_done")
-            # mouth_default が closed/mid/open のいずれかと同じパスのときは、
-            # bake_preview_layers が同じ Image を返すケースもあるが、save_layer は
-            # 個別ファイルとして保存する (token + suffix で URL が一意)。
-            layer_w, layer_h = baked["layerSize"]
+        under_url = plate_url(plan["under"])
+        # 前髪も前面も無いキャラの over は全面透明。原寸の空テクスチャを GPU に載せないよう板ごと省く。
+        over_url = plate_url(plan["over"]) if plan["over"].paths else None
+        eye_urls = plate_urls(plan["eyes"])
+        mouth_urls = plate_urls(plan["mouths"])
+        rig_urls = plate_urls(plan["rig"]) if plan["rig"] else None
+        hair_urls = (
+            {"backHair": plate_url(plan["hair"].get("backHair")), "bangs": plate_url(plan["hair"].get("bangs"))}
+            if hair_split else None
+        )
+        layer_w, layer_h = plan["layerSize"]
+        _bake_ms_acc += (_perf() - _t_bake0) * 1000.0
 
         zoom_offset_x = 0
         zoom_offset_y = 0

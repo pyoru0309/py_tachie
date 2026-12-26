@@ -13,6 +13,7 @@ import * as THREE from "three";
 import { initRenderer, renderScene, isRendererReady, getRenderer, getCamera, isPreserveDrawingBuffer, CANVAS_WIDTH, CANVAS_HEIGHT } from "./core.js";
 import { buildScene } from "./scene-builder.js";
 import { renderTransitionComposite } from "./transition-composite.js";
+import { clearIdleTextures, warmTextures } from "./texture-cache.js";
 
 export { initRenderer, isRendererReady, CANVAS_WIDTH, CANVAS_HEIGHT };
 
@@ -93,6 +94,14 @@ export function setActiveScene(instance) {
     activeSceneInstance.dispose();
   }
   activeSceneInstance = instance;
+  warmSceneTextures(instance);
+}
+
+// scene が使うテクスチャを 1 コマに 1 枚ずつ GPU へ載せる (プレビュー専用、書き出し中は何もしない)。
+// まだ描いていない閉じ目・口形や、先読みで組み立てた次カットの絵が対象。
+export function warmSceneTextures(instance) {
+  if (!instance?.textureUrls?.length || !isPreserveDrawingBuffer()) return;
+  warmTextures(instance.textureUrls);
 }
 
 // R10: export 経路から「前カット最終フレーム」テクスチャを明示供給する
@@ -218,6 +227,7 @@ export function disposeActiveScene() {
     activeSceneInstance.dispose();
     activeSceneInstance = null;
   }
+  clearIdleTextures();
   // ★ canvas framebuffer もクリアする。preserveDrawingBuffer=true (core.js) のため
   // dispose しただけでは前回 render したピクセルが canvas に残り、プロジェクト
   // 切替直後に「前プロジェクトの最後のフレームが一瞬見える」現象になる。

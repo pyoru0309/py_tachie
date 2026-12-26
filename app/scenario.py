@@ -2442,6 +2442,7 @@ def _normalize_bgm_track(track: dict[str, Any]) -> dict[str, Any] | None:
     src = _nfc(track.get("src")).strip()
     if not src:
         return None
+    midis = _normalize_lip_sync_midis(track)
     try:
         volume = max(0.0, min(2.0, float(track.get("volume") or 1.0)))
     except (TypeError, ValueError):
@@ -2470,7 +2471,9 @@ def _normalize_bgm_track(track: dict[str, Any]) -> dict[str, Any] | None:
         # 素材を分けて割り当てる。useForLipSync=False のときは意味を持たない。
         "lipSyncCharacterIds": _normalize_character_id_list(track.get("lipSyncCharacterIds")),
         # 歌唱判定用 MIDI による口パク (このトラックの音源と時間軸を共有する)。
-        "lipSyncMidi": _normalize_lip_sync_midi(track.get("lipSyncMidi")),
+        "lipSyncMidi": midis[0] if midis else None,
+        # 2 つ目以降の MIDI (歌と掛け声を別ファイルで作った場合など)。形は lipSyncMidi と同じ。
+        "lipSyncMidiExtra": midis[1:],
         # プレビュー下の音量メーターにこのトラックを表示する (口パクとは独立。ベッド内 1 本)。
         "showInMeter": bool(track.get("showInMeter") or False),
         # loop=True なら scene 終端までトラックをループ再生する。
@@ -2535,6 +2538,23 @@ def _normalize_lip_sync_midi(raw: Any) -> dict[str, Any] | None:
         tracks.append(item)
     tracks.sort(key=lambda item: item["index"])
     return {"src": src, "offsetMs": offset_ms, "tracks": tracks}
+
+
+def _normalize_lip_sync_midis(track: dict[str, Any]) -> list[dict[str, Any]]:
+    """``lipSyncMidi`` + ``lipSyncMidiExtra`` を優先順の 1 本の列に正規化する。
+
+    先頭が ``lipSyncMidi`` になる。1 つ目が空なら 2 つ目以降を繰り上げるので、
+    「``lipSyncMidi`` が None なら MIDI は 1 つも無い」が常に成り立つ。
+    """
+    extra = track.get("lipSyncMidiExtra")
+    raws = [track.get("lipSyncMidi"), *(extra if isinstance(extra, list) else [])]
+    return [midi for midi in map(_normalize_lip_sync_midi, raws) if midi]
+
+
+def bgm_lip_sync_midis(bgm: dict[str, Any]) -> list[dict[str, Any]]:
+    """正規化済み BGM トラックの MIDI 設定を優先順に返す (無ければ空)。"""
+    first = bgm.get("lipSyncMidi")
+    return [first, *(bgm.get("lipSyncMidiExtra") or [])] if first else []
 
 
 def _normalize_video_layer(vl: dict[str, Any], index: int) -> dict[str, Any] | None:

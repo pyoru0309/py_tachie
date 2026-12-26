@@ -2832,7 +2832,10 @@ function prefetchSceneInstance(cut) {
       : cutStartFrameVal;
     if (_anyActiveVideoLayer(layerData, localCutStartFrame, cutDurationFrameVal)) return null;
     try {
-      return await _serialBuildScene(layerData, null, null, state.videoLayerDurations);
+      const inst = await _serialBuildScene(layerData, null, null, state.videoLayerDurations);
+      // 切り替わった最初の描画で GPU 転送が固まらないよう、現カットの再生中に少しずつ載せておく。
+      (await loadRendererV2()).warmSceneTextures(inst);
+      return inst;
     } catch (err) {
       console.warn("[scene-prefetch] build failed", err);
       return null;

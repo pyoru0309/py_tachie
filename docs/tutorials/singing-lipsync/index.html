@@ -533,6 +533,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#multiple-midi" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        歌と掛け声が別々の MIDI のとき
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#_3" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1238,6 +1249,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#multiple-midi" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        歌と掛け声が別々の MIDI のとき
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#_3" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1426,7 +1448,7 @@
 <h3 id="_2">設定<a class="headerlink" href="#_2" title="Permanent link">&para;</a></h3>
 <ol>
 <li>シーン設定 → <strong>BGM</strong> タブで、その曲の BGM トラック (MIDI と同じ時間軸の音源) を開きます。</li>
-<li><strong>歌唱判定 MIDI で口パク</strong> の <strong>MIDI を追加</strong> から <code>.mid</code> をアップロードするか、プルダウンから選びます (プロジェクトの <code>assets/midi/</code> に保存されます)。</li>
+<li><strong>歌唱判定 MIDI で口パク</strong> の <strong>アップロード</strong> から <code>.mid</code> を取り込むか、プルダウンから選びます (プロジェクトの <code>assets/midi/</code> に保存されます)。</li>
 <li>MIDI のトラック一覧 (ノート数・歌っている時間・歌詞の冒頭) が出るので、トラックごとに口パクさせるキャラにチェックを入れます。<ul>
 <li>1 人に複数トラック、1 トラックに複数キャラ (ユニゾン) も割り当てられます。</li>
 <li>キャラ専用の口パク入力 (ボーカル音声、上の 1.) も設定してあると、<strong>割り当てを取り違えていないか</strong> を自動で確かめます。MIDI のノート中にそのキャラのボーカルが 15% を超えて無音なら、トラックの下に ⚠ 警告が出ます (別のキャラの音声の方が合っていればその一致率も表示)。オフセットが大きくずれていても出ます。</li>
@@ -1434,6 +1456,21 @@
 </li>
 <li>必要なら <strong>オフセット (ms)</strong> でタイミングを合わせます。</li>
 <li>英語の歌詞なら、キャラを割り当てたトラックの <strong>歌詞の言語</strong> が「自動（英語）」になっているか確かめます (<a href="#english-lyrics">英語の歌詞</a>)。</li>
+</ol>
+<h3 id="multiple-midi">歌と掛け声が別々の MIDI のとき<a class="headerlink" href="#multiple-midi" title="Permanent link">&para;</a></h3>
+<p>1 つの BGM トラックに、MIDI をいくつでも付けられます。</p>
+<ol>
+<li>1 つ目の MIDI を設定したあと、<strong>MIDI をもう 1 つ追加</strong> を押します。</li>
+<li>増えた欄で、掛け声の MIDI を選ぶ (またはアップロードする) と、トラック一覧が出ます。</li>
+<li>
+<p>1 つ目と同じように、トラックごとにキャラを割り当てます。</p>
+</li>
+<li>
+<p><strong>オフセットは MIDI ごと</strong> に持ちます。追加したときは 1 つ目と同じ値で始まるので、同じ曲から書き出した MIDI なら、そのままで合います。</p>
+</li>
+<li>1 人を両方の MIDI に割り当てると、片方が休符の間はもう片方で口が動きます。同時に鳴るところは <strong>上の MIDI</strong> を優先します。</li>
+<li><strong>外す</strong> で MIDI を外すと、下の MIDI が繰り上がります。</li>
+<li>別々の BGM トラックに付けた MIDI も、同じように合わさります (上の BGM を優先)。</li>
 </ol>
 <h3 id="_3">タイミング合わせ (オフセット)<a class="headerlink" href="#_3" title="Permanent link">&para;</a></h3>
 <p>MIDI の時刻は、その BGM トラックの <strong>音源ファイルの時刻</strong> に対応させます (BGM の「トリム開始」も自動で反映されます)。</p>
@@ -1567,7 +1604,7 @@
 <ul>
 <li><strong>動き</strong> を「跳ねる：なめらか / ジャンプ / キック」や「沈む：うなずき」にすると、1 周期のうち <strong>溜め (%)</strong> の間は静止し、拍の頭で動きます (<code>＿＿＿■＿＿＿■</code>)。「波」は従来どおり常に揺れます。</li>
 <li><strong>リズム</strong> で BPM の倍 / 半分 / &frac14; に変えられます。</li>
-<li><strong>BPM の取得 → MIDI から自動検出</strong> にすると、BGM の歌唱判定 MIDI のテンポ (途中のテンポ変更も) に合わせます。キャラの揺れは、そのキャラを割り当てた MIDI を使います。「半分」なら 180→220 のテンポ変化は 90→110 の揺れになります。</li>
+<li><strong>BPM の取得 → MIDI から自動検出</strong> にすると、BGM の歌唱判定 MIDI のテンポ (途中のテンポ変更も) に合わせます。キャラの揺れは、そのキャラを割り当てた MIDI (複数あれば上のもの)、シーンの揺れは最初の MIDI を使います。「半分」なら 180→220 のテンポ変化は 90→110 の揺れになります。</li>
 <li><strong>口パクのときだけ体を揺らす</strong> を ON にすると、そのキャラが歌っている (MIDI のノートがある / ボーカルに音がある) ときだけ揺れます。休符が続くと 1 周期あとに止まります。</li>
 </ul>
 <h2 id="_5">困ったとき<a class="headerlink" href="#_5" title="Permanent link">&para;</a></h2>

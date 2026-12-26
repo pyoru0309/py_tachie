@@ -1046,7 +1046,8 @@ def compute_cut_lipsync_by_char(
     ``characters`` は (キャラのインスタンス ID, 素材キャラ ID) の列。戻り値は
     インスタンス ID → 次のどちらか。載らなかったキャラは従来の「話者だけ口パク」:
 
-    - ``{"kind": "midi", "shapes": "--aaii..."}``: BGM トラックの ``lipSyncMidi`` で
+    - ``{"kind": "midi", "shapes": "--aaii..."}``: BGM トラックの ``lipSyncMidi``
+      / ``lipSyncMidiExtra`` で
       割り当てられたキャラ。1 文字 = PROJECT_FPS の 1 フレーム (midi_lipsync 参照)。
     - ``{"kind": "level", "trackSrc": src, "levels": {url, shape, dtype}?}``:
       ``useForLipSync`` + ``lipSyncCharacterIds`` で割り当てたボーカル音源。プレビューは
@@ -1061,7 +1062,7 @@ def compute_cut_lipsync_by_char(
     キャラ別ボーカル音源。口を閉じる量は ``lip_sync_config["closeSensitivity"]``。
     """
     from . import midi_lipsync
-    from .scenario import _normalize_bgm_tracks
+    from .scenario import _normalize_bgm_tracks, bgm_lip_sync_midis
 
     duration_frame = max(1, int(cut.get("durationFrame") or 0))
     cut_start_sec = max(0, int(cut.get("startFrame") or 0)) / float(PROJECT_FPS)
@@ -1082,14 +1083,14 @@ def compute_cut_lipsync_by_char(
 
     # sceneOverride 経由の live state は未正規化なので、ここで形を揃える。
     bgm_tracks = _normalize_bgm_tracks(scene.get("bgmTracks"))
-    midi_sources: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
+    # キャラ → (BGM, MIDI 設定, MIDI トラック) の列。並びがそのまま優先順。
+    midi_sources: dict[str, list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]]] = {}
     level_sources: dict[str, dict[str, Any]] = {}
     for bgm in bgm_tracks:
-        midi_cfg = bgm.get("lipSyncMidi")
-        if midi_cfg:
+        for midi_cfg in bgm_lip_sync_midis(bgm):
             for entry in midi_cfg.get("tracks") or []:
                 for cid in entry.get("characterIds") or []:
-                    midi_sources.setdefault(cid, []).append((bgm, entry))
+                    midi_sources.setdefault(cid, []).append((bgm, midi_cfg, entry))
         if bgm.get("useForLipSync"):
             for cid in bgm.get("lipSyncCharacterIds") or []:
                 level_sources.setdefault(cid, bgm)
@@ -1103,12 +1104,11 @@ def compute_cut_lipsync_by_char(
     def midi_shapes_for(character_id: str) -> Optional[str]:
         if character_id in shapes_cache:
             return shapes_cache[character_id]
-        per_bgm: list[str] = []
-        by_bgm: dict[int, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
-        for bgm, midi_track in midi_sources.get(character_id) or []:
-            by_bgm.setdefault(id(bgm), (bgm, []))[1].append(midi_track)
-        for bgm, midi_tracks in by_bgm.values():
-            midi_cfg = bgm["lipSyncMidi"]
+        per_midi: list[str] = []
+        by_midi: dict[int, tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]] = {}
+        for bgm, midi_cfg, midi_track in midi_sources.get(character_id) or []:
+            by_midi.setdefault(id(midi_cfg), (bgm, midi_cfg, []))[2].append(midi_track)
+        for bgm, midi_cfg, midi_tracks in by_midi.values():
             try:
                 midi_path = safe_asset_path(str(midi_cfg.get("src") or ""))
             except ValueError:
@@ -1131,7 +1131,7 @@ def compute_cut_lipsync_by_char(
                 audio_path = None
             audio_time = _bgm_audio_time_map(bgm, audio_path)
             offset_sec = float(midi_cfg.get("offsetMs") or 0) / 1000.0
-            per_bgm.append(
+            per_midi.append(
                 midi_lipsync.shapes_for_frames(
                     segments,
                     start_sec=cut_bed_start,
@@ -1140,12 +1140,12 @@ def compute_cut_lipsync_by_char(
                     time_map=lambda t, _at=audio_time, _off=offset_sec: _at(t) - _off,
                 )
             )
-        if not per_bgm:
+        if not per_midi:
             shapes_cache[character_id] = None  # type: ignore[assignment]
             return None
-        # 複数 BGM の MIDI に割り当たっていたら、休符でない方を採る (先勝ち)。
-        combined = per_bgm[0]
-        for other in per_bgm[1:]:
+        # 複数の MIDI (同じ BGM の 2 つ目以降 / 別の BGM) に割り当たっていたら、休符でない方を採る (先勝ち)。
+        combined = per_midi[0]
+        for other in per_midi[1:]:
             combined = "".join(
                 a if a != midi_lipsync.REST else b for a, b in zip(combined, other)
             )
@@ -1237,7 +1237,7 @@ def compute_cut_beat_maps(
 ) -> dict[str, Any]:
     """体の揺れ (bob) の「BPM を MIDI から自動検出」用の拍位置マップ。
 
-    BGM トラックの歌唱判定 MIDI (lipSyncMidi) のテンポマップを、カット内秒 → 拍位置
+    BGM トラックの歌唱判定 MIDI (lipSyncMidi / lipSyncMidiExtra) のテンポマップを、カット内秒 → 拍位置
     (四分音符単位) の折れ線 ``{"segments": [[t, beat, beatsPerSec], ...]}`` に写す。
     時間の対応は口パクと同じ (MIDI 秒 = BGM 音源の秒 − offsetMs、ループは無視)。
 
@@ -1246,36 +1246,34 @@ def compute_cut_beat_maps(
     MIDI が無ければ ``{"scene": None, "byChar": {}}``。
     """
     from . import midi_lipsync
-    from .scenario import _normalize_bgm_tracks
+    from .scenario import _normalize_bgm_tracks, bgm_lip_sync_midis
 
     empty: dict[str, Any] = {"scene": None, "byChar": {}}
     cut_bed_start = float(bed_offset_sec) + max(0, int(cut.get("startFrame") or 0)) / float(PROJECT_FPS)
     maps: list[tuple[dict[str, Any], dict[str, Any]]] = []  # (midi_cfg, beat map)
     for bgm in _normalize_bgm_tracks(scene.get("bgmTracks")):
-        midi_cfg = bgm.get("lipSyncMidi")
-        if not midi_cfg:
-            continue
-        try:
-            midi_path = safe_asset_path(str(midi_cfg.get("src") or ""))
-            song = midi_lipsync.load_midi(midi_path) if midi_path and midi_path.is_file() else None
-        except (OSError, ValueError):
-            song = None
-        if song is None:
-            continue
         try:
             trim = max(0.0, float(bgm.get("trimStartSec") or 0.0))
         except (TypeError, ValueError):
             trim = 0.0
-        # カット内秒 t ↔ MIDI 秒 m:  m = trim + cut_bed_start + t - offset
-        shift = float(midi_cfg.get("offsetMs") or 0) / 1000.0 - trim - cut_bed_start
-        division = float(song.division)
-        segments = [
-            [round(sec + shift, 6), tick / division, 1.0 / (spt * division)]
-            for tick, sec, spt in song.tempo_segments
-            if spt > 0
-        ]
-        if segments:
-            maps.append((midi_cfg, {"segments": segments}))
+        for midi_cfg in bgm_lip_sync_midis(bgm):
+            try:
+                midi_path = safe_asset_path(str(midi_cfg.get("src") or ""))
+                song = midi_lipsync.load_midi(midi_path) if midi_path and midi_path.is_file() else None
+            except (OSError, ValueError):
+                song = None
+            if song is None:
+                continue
+            # カット内秒 t ↔ MIDI 秒 m:  m = trim + cut_bed_start + t - offset
+            shift = float(midi_cfg.get("offsetMs") or 0) / 1000.0 - trim - cut_bed_start
+            division = float(song.division)
+            segments = [
+                [round(sec + shift, 6), tick / division, 1.0 / (spt * division)]
+                for tick, sec, spt in song.tempo_segments
+                if spt > 0
+            ]
+            if segments:
+                maps.append((midi_cfg, {"segments": segments}))
     if not maps:
         return empty
     by_char: dict[str, Any] = {}

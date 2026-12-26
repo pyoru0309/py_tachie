@@ -32,7 +32,8 @@
           "fadeOutSec": 1.5,
           "useForLipSync": false,
           "lipSyncCharacterIds": [],
-          "lipSyncMidi": null
+          "lipSyncMidi": null,
+          "lipSyncMidiExtra": []
         }
       ],
       "soundEffects": [
@@ -86,7 +87,7 @@
 | `title` | UI に表示するシーン名 |
 | `background` | 静止画背景パス (videoTrack を使う場合は空でも可) |
 | `videoTrack` | 動画背景。`fit` (cover/contain/fit)、`muted`、`loop`、`trim`、`speed` を持つ |
-| `bgmTracks` | BGM 配列。`volume` / `trimStartSec` / `fadeInSec` / `fadeOutSec` / `useForLipSync` / `lipSyncCharacterIds` / `lipSyncMidi` / `loop` を持つ |
+| `bgmTracks` | BGM 配列。`volume` / `trimStartSec` / `fadeInSec` / `fadeOutSec` / `useForLipSync` / `lipSyncCharacterIds` / `lipSyncMidi` / `lipSyncMidiExtra` / `loop` を持つ |
 | `visualizer` | ビジュアライザ。`enabled` / `pluginKey` / `audioTrackId` (BGM の `src`) / `layer` (`below_bg` / `above_bg` / `above_chars` / `above_fg`) / `params`。重ねがけの 2 枚目以降は `extraLayers` に同じ形の配列で入る (最大 7、後ろほど手前)。**1 枚だけのときは `extraLayers` を出力しない** |
 | `soundEffects` | 効果音配列。`{ id, src, startFrame, durationFrame, loop, fadeInSec, fadeOutSec, audioOffsetSec, volume, linkedCutId }` を持つ。詳細は下記 |
 | `videoLayers` | 動画レイヤー配列。短いクリップ (タイトル / トランジション / 解説動画) を任意区間に置く。下記参照 |
@@ -113,7 +114,7 @@
 }
 ```
 
-MIDI の時刻はそのトラックの音源ファイルの時刻 (トリム・ループ込み) に対応し、`offsetMs` だけずらします (+ で遅らせる)。`tracks[].index` は MIDI ファイル内のトラック番号 (0 始まり)。`tracks[].language` は歌詞の言語 (`ja` / `en`。省略時は歌詞から自動判定)。MIDI に割り当てたキャラは、キャラ専用の口パク入力より MIDI が優先されます。カットに話者音声 (`cut.audio`) があれば、そのカットの話者はセリフ音声で口パクします。詳細は [歌・デュエットの口パク](../tutorials/singing-lipsync.md)。`loop` を ON にするとシーン終端まで素材を繰り返し再生します (複数 BGM が ON でも排他ではなく、それぞれ独立にループ)。
+MIDI の時刻はそのトラックの音源ファイルの時刻 (トリム・ループ込み) に対応し、`offsetMs` だけずらします (+ で遅らせる)。`tracks[].index` は MIDI ファイル内のトラック番号 (0 始まり)。`tracks[].language` は歌詞の言語 (`ja` / `en`。省略時は歌詞から自動判定)。2 つ目以降の MIDI は `bgmTracks[].lipSyncMidiExtra` に、同じ形のオブジェクトの配列で持ちます (`offsetMs` も MIDI ごと)。同じキャラを複数の MIDI に割り当てると、休符のところだけ後ろの MIDI で補います (`lipSyncMidi` → `lipSyncMidiExtra` の順に優先)。`lipSyncMidi` が空なら読み込み時に先頭を繰り上げます。MIDI に割り当てたキャラは、キャラ専用の口パク入力より MIDI が優先されます。カットに話者音声 (`cut.audio`) があれば、そのカットの話者はセリフ音声で口パクします。詳細は [歌・デュエットの口パク](../tutorials/singing-lipsync.md)。`loop` を ON にするとシーン終端まで素材を繰り返し再生します (複数 BGM が ON でも排他ではなく、それぞれ独立にループ)。
 
 `soundEffects[]` はシーン中の任意位置に置ける効果音で、`startFrame` から `durationFrame` フレームだけ再生されます。`durationFrame=0` はアセット末尾までの自然終了。`loop=true` で素材長 < 区間長のとき素材を繰り返し、`audioOffsetSec` で素材内の頭出し位置 (= 素材の途中から鳴らす) を指定できます。`fadeInSec` / `fadeOutSec` は区間全体の先頭と末尾にだけ掛かります (= ループ反復の境目には掛けない)。同じ時刻に複数の効果音を重ねることもできます。書き出しでは `adelay` + `volume` + `atrim` で `amix` に合流します。
 
