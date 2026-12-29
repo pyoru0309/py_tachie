@@ -2127,6 +2127,7 @@
                 ソース
                 <select id="sceneVideoSrcSelect"></select>
               </label>
+              <div id="sceneVideoConvertNotice" hidden></div>
               <p class="asset-hint">アセット管理の「動画」に追加した素材から選択できます</p>
               <div class="inline-fields">
                 <label>
@@ -4530,7 +4531,7 @@
       <form id="videoFixCheckForm" method="dialog" class="project-form-panel">
         <div class="dialog-header project-form-header">
           <div>
-            <h2>動画素材の検査</h2>
+            <h2 id="videoFixCheckTitle">動画素材の検査</h2>
             <p id="videoFixCheckDescription">
               この素材は録画時の frame drop により映像と音声がズレます。<br />
               アプリ用に再エンコード（CFR + silence 埋め）してから取り込みます。
@@ -4540,7 +4541,7 @@
         <dl id="videoFixCheckStats" class="video-fix-stats">
           <div><dt>ファイル</dt><dd id="videoFixCheckFile">-</dd></div>
           <div><dt>素材長</dt><dd id="videoFixCheckDuration">-</dd></div>
-          <div><dt>検出された gap</dt><dd id="videoFixCheckGapInfo">-</dd></div>
+          <div><dt id="videoFixCheckGapLabel">検出された gap</dt><dd id="videoFixCheckGapInfo">-</dd></div>
         </dl>
         <fieldset id="videoFixPresetGroup" class="video-fix-preset">
           <legend>エンコード方式</legend>
@@ -4558,12 +4559,12 @@
           </label>
         </fieldset>
         <p class="asset-hint">
-          元素材は残し、同じフォルダに <code>&lt;name&gt;.fixed.mp4</code> として保存します。
+          元素材は残し、同じフォルダに <code id="videoFixOutputName">&lt;name&gt;.fixed.mp4</code> として保存します。
         </p>
         <div class="dialog-actions">
           <button id="videoFixCheckConfirmButton" class="primary-button" type="submit">
             <span class="msym button-icon" aria-hidden="true">video_settings</span>
-            <span>再エンコードして取り込む</span>
+            <span id="videoFixCheckConfirmLabel">再エンコードして取り込む</span>
           </button>
           <button id="videoFixCheckCancelButton" type="button">
             <span class="msym button-icon" aria-hidden="true">close</span>

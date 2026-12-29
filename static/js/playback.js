@@ -8,6 +8,7 @@ import {
   cutStartFrame, cutDurationFrame, cutStartSec, cutDurationSec, cutTransition,
   activeSceneResolved, projectSettings, bedScope, sceneToDisk, sceneSpans,
   syncSelectedSceneToCurrent, resolveSceneBed, effectiveCutTransition,
+  timelineItemEndFrame,
 } from "./scenario.js";
 import { captureAndUploadThumbnail } from "./thumbnail.js";
 import { createPreviewScheduler, PRIORITY } from "./preview-scheduler.js";
@@ -1082,6 +1083,14 @@ function showLivePreviewCanvas(show) {
   }
 }
 
+// タイムラインの絶対秒 → 背景動画の時間軸の秒。「シーンごと」の背景動画はそのシーンの
+// 先頭から始まる (書き出しと同じ)。プロジェクト通しなら絶対秒のまま。
+function _videoTrackSec(cut, timelineSec) {
+  if (bedScope().videoTrack === "project") return timelineSec;
+  const span = sceneSpans(state.scenario).find((sp) => sp.id === cut?.sceneId);
+  return Math.max(0, timelineSec - (span ? span.startFrame / PROJECT_FPS : 0));
+}
+
 // video element の DOM 属性 (src / muted / objectFit / loop / playbackRate) を
 // 共通設定する。再生用 / 静止画用の両方から呼ぶ helper。
 function _applyVideoTrackAttrs(videoEl, videoTrack) {
@@ -1178,7 +1187,7 @@ function setupLivePreviewVideo(videoTrack, sceneSec) {
 // VideoTexture が掴める状態 (HAVE_CURRENT_DATA + 1 frame 進んだ) で resolve する。
 // 全体に対して timeoutMs (既定 1500ms) でクランプ。各工程で個別 timeout を持た
 // ないので、worst case でも 1.5s で抜ける。
-async function prepareVideoFrameForStill(videoTrack, targetTime, timeoutMs = 1500) {
+async function prepareVideoFrameForStill(videoTrack, sceneSec, timeoutMs = 1500) {
   const videoEl = elements.livePreviewVideo;
   if (!videoEl) return null;
   if (!videoTrack || !videoTrack.src) {
@@ -1187,7 +1196,6 @@ async function prepareVideoFrameForStill(videoTrack, targetTime, timeoutMs = 150
   }
   _applyVideoTrackAttrs(videoEl, videoTrack);
   try { videoEl.pause(); } catch (_) { /* ignore */ }
-  const target = Math.max(0, Number(targetTime) || 0);
 
   // 全体を Promise.race(work, timeout) でクランプ。timeout 側は値を返さず、
   // work が中途で resolve しても videoEl 側は seek/decode を継続するので
@@ -1200,7 +1208,9 @@ async function prepareVideoFrameForStill(videoTrack, targetTime, timeoutMs = 150
         videoEl.addEventListener("loadedmetadata", done, { once: true });
       });
     }
-    // 2) seek (target とずれていれば現在位置を更新)
+    // 2) seek (target とずれていれば現在位置を更新)。トリム・速度・ループは長さが
+    //    分かってからでないと計算できないので、ここで求める。
+    const target = mapSceneSecToVideoSec(videoTrack, sceneSec, videoEl.duration);
     if (Math.abs(videoEl.currentTime - target) > 0.001) {
       await new Promise((resolve) => {
         const done = () => { videoEl.removeEventListener("seeked", done); resolve(); };
@@ -1253,6 +1263,7 @@ async function _fetchVideoLayerDuration(src) {
         width: Number(data.width) || 0,
         height: Number(data.height) || 0,
         hasAudio: !!data.hasAudio,
+        playable: data.playable !== false,
       });
       resolved = true;
     }
@@ -1495,7 +1506,7 @@ async function prepareVideoLayersForPreview(scene, sceneSec, options = {}) {
 // 重なり禁止は同一 `layer` 内のみなので、複数本同時に active になり得るが、
 // 実装は per-layer instance を独立に持つ単純な方針。
 // =============================================================================
-import { mapVideoLayerSec } from "/static/js/renderer/video-layer-time.js";
+import { mapVideoLayerSec, videoLayerSpeed } from "/static/js/renderer/video-layer-time.js";
 import { sourceToStreamTime } from "/static/js/renderer/source-stream-time.js";
 
 const VIDEO_LAYER_EL_CONTAINER_ID = "videoLayerElContainer";
@@ -1523,6 +1534,7 @@ function _ensureVideoLayerElContainer() {
 //   - src 一致 / layer (= 表示スロット) 一致
 //   - timeline 連続 (= 直前の end frame ≈ 次の startFrame、tolerance 1 frame)
 //   - 素材内連続 (= 直前 trimEndSec ≈ 次 trimStartSec、tolerance 0.05s)
+//   - 速度が一致し、どちらもループでない
 //   - volume / muted が一致 (= element の audio 設定を切り替える必要が無い)
 //   - 境界に fade なし (= 分割で fadeIn/Out を 0 化した綺麗な継ぎ目だけ統合)
 //
@@ -1553,7 +1565,10 @@ function _groupSameSrcContiguousVideoLayers(layers, fps = 24) {
       const muted = !!l.muted;
       const fadeIn = !!l.fadeInEnabled;
       const fadeOut = !!l.fadeOutEnabled;
+      const speed = videoLayerSpeed(l);
       const canMerge = current
+        && !current.loop && !l.loop
+        && current.speed === speed
         && current.src === l.src
         && current.layerKey === layerKey
         && Math.abs(current._endFrame - startFrame) <= 1
@@ -1568,7 +1583,7 @@ function _groupSameSrcContiguousVideoLayers(layers, fps = 24) {
         current.layerIds.push(l.id);
         current.trimEndSec = trimEnd;
         current._endFrame = current.startFrame
-          + Math.round((current.trimEndSec - current.trimStartSec) * fps);
+          + Math.round(((current.trimEndSec - current.trimStartSec) / speed) * fps);
         current._lastFadeOut = fadeOut;
         continue;
       }
@@ -1582,8 +1597,10 @@ function _groupSameSrcContiguousVideoLayers(layers, fps = 24) {
         muted,
         members: [l],
         layerIds: [l.id],
+        speed,
+        loop: !!l.loop,
         _endFrame: trimEnd != null
-          ? (startFrame + Math.round((trimEnd - trimStart) * fps))
+          ? (startFrame + Math.round(((trimEnd - trimStart) / speed) * fps))
           : startFrame,
         _lastFadeOut: fadeOut,
       };
@@ -1852,6 +1869,11 @@ function _seekVideoLayerElement(el, targetSec, tolerance = 0.05) {
   }
 }
 
+// src を読み込み直すと playbackRate は 1 に戻るので、毎回そろえる (音の高さは変わらない)。
+function _setMediaRate(el, rate) {
+  if (Math.abs(el.playbackRate - rate) > 1e-4) el.playbackRate = rate;
+}
+
 export function syncVideoLayerEls(layers, sceneSec, fps, isPlaying) {
   if (!Array.isArray(layers)) return;
   const SEEK_DRIFT_SEC = 0.25;
@@ -1897,8 +1919,18 @@ export function syncVideoLayerEls(layers, sceneSec, fps, isPlaying) {
     }
     if (activeMember && activeResult) {
       // 映像側: 既存ロジック (source-time で seek)
-      const drift = Math.abs((Number(el.currentTime) || 0) - activeResult.videoSec);
-      const needsSeek = el.paused || drift > SEEK_DRIFT_SEC;
+      _setMediaRate(el, g.speed);
+      // 素材全体のループは要素自身に任せると継ぎ目で止まらない。一部だけを
+      // 繰り返すときは、周が変わったところで先頭へ seek する。
+      const elDur = Number(el.duration) || 0;
+      const nativeLoop = g.loop && elDur > 0 && g.trimStartSec < 0.02
+        && (activeMember.trimEndSec == null || Number(activeMember.trimEndSec) > elDur - 0.05);
+      if (el.loop !== nativeLoop) el.loop = nativeLoop;
+      let drift = Math.abs((Number(el.currentTime) || 0) - activeResult.videoSec);
+      if (nativeLoop) drift = Math.min(drift, Math.abs(elDur - drift));
+      const wrapped = !nativeLoop && g.loop && el._spliteIteration !== activeResult.iteration;
+      el._spliteIteration = activeResult.iteration;
+      const needsSeek = el.paused || wrapped || drift > SEEK_DRIFT_SEC * Math.max(1, g.speed);
       if (needsSeek) {
         _seekVideoLayerElement(el, activeResult.videoSec);
       }
@@ -1927,10 +1959,13 @@ export function syncVideoLayerEls(layers, sceneSec, fps, isPlaying) {
       // 可否を決める (= tick の冒頭で読んだ古い isSeekPending は使わない)。
       if (audio && info && info.mapInfo) {
         const isSeekPendingBefore = audio._splitePendingAudioSeekTarget != null;
+        _setMediaRate(audio, g.speed);
         if (!isSeekPendingBefore) {
           const anchor = audio._spliteAnchor;
           const anchorSrc = info.url;
-          const anchorValid = anchor && anchor.src === anchorSrc;
+          // ループの周が変わった / 速度が変わったときも位置決めからやり直す。
+          const anchorValid = anchor && anchor.src === anchorSrc
+            && anchor.iteration === activeResult.iteration && anchor.speed === g.speed;
           let reseekTarget = null;
           if (audio.paused || !anchorValid) {
             // 初回 attach (停止中) または src 切替: source→stream で位置決め
@@ -1942,7 +1977,7 @@ export function syncVideoLayerEls(layers, sceneSec, fps, isPlaying) {
             // expectedStream は scene 時刻の進みをそのまま stream 時刻に写すだけで、
             // PTS gap の影響を受けない。
             const expectedStream =
-              anchor.streamSec + (sceneSec - anchor.sceneSec);
+              anchor.streamSec + (sceneSec - anchor.sceneSec) * g.speed;
             const drift = Math.abs(
               (Number(audio.currentTime) || 0) - expectedStream,
             );
@@ -1958,6 +1993,8 @@ export function syncVideoLayerEls(layers, sceneSec, fps, isPlaying) {
               src: anchorSrc,
               sceneSec,
               streamSec: reseekTarget,
+              iteration: activeResult.iteration,
+              speed: g.speed,
             };
           }
           // play/pause は seek を投げた後の pending を再評価してから判定する
@@ -2343,9 +2380,9 @@ async function renderPreviewV2(cut, requestId) {
   let videoEl = null;
   if (hasVideoTrack) {
     if (state.isPlaying) {
-      videoEl = setupLivePreviewVideo(sceneVideo, cutStart + previewSec);
+      videoEl = setupLivePreviewVideo(sceneVideo, _videoTrackSec(cut, cutStart + previewSec));
     } else {
-      videoEl = await prepareVideoFrameForStill(sceneVideo, cutStart + previewSec);
+      videoEl = await prepareVideoFrameForStill(sceneVideo, _videoTrackSec(cut, cutStart + previewSec));
       if (state.previewRequestId !== requestId) return false;
     }
   }
@@ -2693,20 +2730,11 @@ let _sceneInstanceBuildQueue = Promise.resolve();
 // 重なる = preview で「この cut の間に動画が流れる」状態 → provider 経路が必要。
 // 重ならない = この cut の間は動画なし → prefetch 対象にできる。
 //
-// layer の終了 frame は trimEnd - trimStart を fps 倍した値。speed は無視 (= 1.0
-// 既定、速度変更ありなら厳密には short になるが安全側に倒すため 1.0 で計算)。
+// 終端が決まらない (trimEndSec 未指定で素材長も未取得) 間は「重なる可能性あり」に倒す。
 function _videoLayerOverlapsCut(layer, cutStartFrame, cutDurationFrame) {
   // 前シーンから張り出した VL は負の startFrame を持つ (0 に丸めない)。
   const layerStart = Number(layer?.startFrame) || 0;
-  const trimStart = Math.max(0, Number(layer?.trimStartSec) || 0);
-  const trimEndRaw = layer?.trimEndSec;
-  const trimEnd = trimEndRaw == null ? null : Math.max(trimStart, Number(trimEndRaw) || trimStart);
-  if (trimEnd == null) {
-    // 終端未指定 = 「素材末尾まで」。長さ不明なので「重なる可能性あり」を安全側で返す。
-    return true;
-  }
-  const layerLenFrames = Math.max(1, Math.round((trimEnd - trimStart) * PROJECT_FPS));
-  const layerEnd = layerStart + layerLenFrames;
+  const layerEnd = Math.max(layerStart + 1, timelineItemEndFrame("videoLayers", layer));
   const cutEnd = cutStartFrame + cutDurationFrame;
   // 半開区間 [start, end) の重なり判定
   return layerStart < cutEnd && layerEnd > cutStartFrame;
@@ -2737,7 +2765,7 @@ function _anyActiveVideoLayer(layerData, cutStartFrame, cutDurationFrame) {
 //   ★ absoluteLayers は早期 return を含む**全経路で必ず配列**を返す。欠けると
 //     再生 tick の `absoluteVideoLayers.length` が落ちて再生ヘッドが止まる
 //     (動画レイヤーの無いプロジェクトで発生、2026-09-28)。
-//   windowKey は VL ID のソート済み join。SceneInstance reuse 判定で「window が
+//   windowKey は VL ID と時間設定のソート済み join。SceneInstance reuse 判定で「window が
 //   変わったら同 token でも rebuild」を可能にするためのキー。
 function _computeVideoLayerWindow(scene, focusCut, lookaheadCuts = 0) {
   const layers = Array.isArray(scene?.videoLayers) ? scene.videoLayers : [];
@@ -2786,7 +2814,11 @@ function _computeVideoLayerWindow(scene, focusCut, lookaheadCuts = 0) {
   const rebased = windowed.map((layer) => (sceneStartFrame > 0
     ? { ...layer, startFrame: (Number(layer.startFrame) || 0) - sceneStartFrame }
     : layer));
-  const windowKey = rebased.map((l) => l?.id).filter(Boolean).sort().join("|");
+  // 時間に関わる値も鍵に含める。2 番目以降のシーンの rebased は複製なので、含めないと
+  // 速度やトリムを変えても、組み立て済みの描画シーンが古い値のまま使われ続ける。
+  const windowKey = rebased.filter((l) => l?.id).map((l) => [
+    l.id, l.startFrame, l.trimStartSec, l.trimEndSec, l.speed, l.loop, l.loopDurationFrame, l.loopOffsetSec,
+  ].join(":")).sort().join("|");
   return { windowedLayers: rebased, absoluteLayers: windowed, windowKey };
 }
 
@@ -3249,7 +3281,7 @@ export async function playLiveCutV2(cut, _options = {}) {
   const livePreviewSceneSec = Number.isFinite(Number(state.timeline?.currentSec))
     ? Math.max(timelineOffsetSec, Number(state.timeline.currentSec))
     : timelineOffsetSec;
-  const videoEl = setupLivePreviewVideo(sceneVideo, livePreviewSceneSec);
+  const videoEl = setupLivePreviewVideo(sceneVideo, _videoTrackSec(cut, livePreviewSceneSec));
   // VideoTextureProvider に包む (export では WebCodecsVideoProvider に差し替え)。
   const videoProvider = videoEl
     ? new (await import("/static/js/renderer/video-provider.js")).VideoTextureProvider(videoEl)

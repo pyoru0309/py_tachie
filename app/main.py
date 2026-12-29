@@ -22,6 +22,7 @@ from typing import Any, Callable
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 
@@ -156,11 +157,13 @@ from .export_video import (
 )
 from .encoders import detect_h264_encoders
 from .log_setup import app_logger, configure_app_logging
+from .video_compat import convert_for_browser, detect_alpha, probe_video_stream
 from .video_fix import reencode_with_gap_fill, write_sidecar
 from .video_probe import (
     check_existing_fixed,
     file_sha1_short,
     fixed_paths_for,
+    packed_alpha_paths_for,
     probe_pts_gaps,
 )
 from .render import (
@@ -4056,10 +4059,14 @@ def get_clean_pcm_info(path: str) -> dict[str, Any]:
 
 @app.post("/api/video/probe-gaps")
 async def video_probe_gaps_endpoint(request: Request) -> dict[str, Any]:
-    """動画素材の PTS gap を検査する (VL attach 直前のチェック用)。
+    """動画素材がそのまま使えるか検査する (動画レイヤー / 背景動画に使う直前)。
+
+    ブラウザで再生できない形式なら変換 (`reason: "codec"`)、録画由来の PTS gap があれば
+    再エンコード (`reason: "gap"`) が必要と答える。
 
     入力: `{"path": "<asset_rel_path>"}`
-    出力: `{path, probe, needsFix, existingFixed}`
+    出力: `{path, reason, stream, probe, needsFix, existingFixed}`
+      - stream: video_compat.VideoStreamInfo (形式・大きさ・長さ)
       - probe: video_probe.probe_pts_gaps の戻り値
       - needsFix: gap > 50ms が 1 箇所でもあれば True
       - existingFixed: 既に <basename>.fixed.mp4 + sidecar があり元 SHA が一致するなら
@@ -4080,7 +4087,18 @@ async def video_probe_gaps_endpoint(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not src or not src.exists():
         raise HTTPException(status_code=404, detail="Video not found")
-    probe = probe_pts_gaps(src)
+    # ffprobe と SHA 計算 (1GB 級の素材で数秒) でサーバ全体を止めないよう別スレッドで。
+    stream = await run_in_threadpool(probe_video_stream, src)
+    if stream is not None and not stream.playable:
+        return {
+            "path": raw_path,
+            "reason": "codec",
+            "stream": stream.to_dict(),
+            "probe": None,
+            "needsFix": True,
+            "existingFixed": await run_in_threadpool(check_existing_fixed, src),
+        }
+    probe = await run_in_threadpool(probe_pts_gaps, src)
     if probe is None:
         raise HTTPException(
             status_code=400,
@@ -4089,16 +4107,21 @@ async def video_probe_gaps_endpoint(request: Request) -> dict[str, Any]:
     needs_fix = bool(probe.get("gaps")) and float(probe.get("totalGapSec") or 0.0) > 0.0
     return {
         "path": raw_path,
+        "reason": "gap",
+        "stream": stream.to_dict() if stream else None,
         "probe": probe,
         "needsFix": needs_fix,
-        "existingFixed": check_existing_fixed(src),
+        "existingFixed": await run_in_threadpool(check_existing_fixed, src),
         "availableEncoders": detect_h264_encoders().to_dict(),
     }
 
 
 @app.post("/api/video/reencode-fix")
 async def video_reencode_fix_endpoint(request: Request) -> StreamingResponse:
-    """PTS gap を含む動画を CFR + silence 埋めで再エンコード (Server-Sent Events)。
+    """動画素材を、このアプリで使える形に作り直す (Server-Sent Events)。
+
+    ブラウザで再生できない形式なら H.264 へ変換 (透過は保つ。`video_compat`)、そうで
+    なければ PTS gap を CFR + silence 埋めで直す。
 
     入力: `{"path": "<rel>", "crf": 18, "preset": "medium", "targetFps": 60}`
     出力 (SSE, 各イベント `data: <json>\n\n`):
@@ -4107,7 +4130,7 @@ async def video_reencode_fix_endpoint(request: Request) -> StreamingResponse:
       - `{"done": true, "ok": false, "error": "<msg>"}` 失敗
 
     成功時は同 assets/videos/ に `<basename>.fixed.mp4` と `<basename>.fixed.mp4.json`
-    (sidecar) を生成する。
+    (sidecar) を生成する。透過つき素材の形式変換では `<basename>.fixed.alpha.mp4`。
     """
     try:
         payload = await request.json()
@@ -4127,11 +4150,15 @@ async def video_reencode_fix_endpoint(request: Request) -> StreamingResponse:
     if not src or not src.exists():
         raise HTTPException(status_code=404, detail="Video not found")
 
-    probe = probe_pts_gaps(src)
-    if probe is None:
-        raise HTTPException(status_code=400, detail="probe failed (no audio stream)")
+    stream = await run_in_threadpool(probe_video_stream, src)
+    convert_stream = stream if stream is not None and not stream.playable else None
+    if convert_stream is None:
+        probe = await run_in_threadpool(probe_pts_gaps, src)
+        if probe is None:
+            raise HTTPException(status_code=400, detail="probe failed (no audio stream)")
+    else:
+        probe = {}
     fixed_path, sidecar_path = fixed_paths_for(src)
-    original_sha = file_sha1_short(src) or ""
     total_duration = float(probe.get("sourceDurationSec") or 0.0) or None
 
     import asyncio
@@ -4148,29 +4175,50 @@ async def video_reencode_fix_endpoint(request: Request) -> StreamingResponse:
             loop.call_soon_threadsafe(queue.put_nowait, {"error": msg[-500:]})
 
         def run_blocking() -> dict:
-            ok, resolved_kind = reencode_with_gap_fill(
-                src,
-                fixed_path,
-                encoder_kind=encoder_kind,
-                target_fps=target_fps,
-                total_duration_sec=total_duration,
-                progress_cb=on_progress,
-                stderr_cb=on_stderr,
-            )
+            out_path, out_sidecar = fixed_path, sidecar_path
+            conversion = None
+            if convert_stream is not None:
+                alpha, premultiplied = detect_alpha(src, convert_stream)
+                if alpha:
+                    out_path, out_sidecar = packed_alpha_paths_for(src)
+                ok, resolved_kind = convert_for_browser(
+                    src,
+                    convert_stream,
+                    out_path,
+                    alpha=alpha,
+                    premultiplied=premultiplied,
+                    encoder_kind=encoder_kind,
+                    progress_cb=on_progress,
+                    stderr_cb=on_stderr,
+                )
+                conversion = {
+                    **convert_stream.to_dict(), "alpha": alpha, "premultiplied": premultiplied,
+                }
+            else:
+                ok, resolved_kind = reencode_with_gap_fill(
+                    src,
+                    out_path,
+                    encoder_kind=encoder_kind,
+                    target_fps=target_fps,
+                    total_duration_sec=total_duration,
+                    progress_cb=on_progress,
+                    stderr_cb=on_stderr,
+                )
             if not ok:
                 return {"done": True, "ok": False, "resolvedKind": resolved_kind}
             write_sidecar(
-                sidecar_path,
+                out_sidecar,
                 original_rel=raw_path,
-                original_sha1=original_sha,
+                original_sha1=file_sha1_short(src) or "",
                 probe=probe,
                 encoder_kind_request=encoder_kind,
                 resolved_kind=resolved_kind,
-                target_fps=target_fps,
+                target_fps=None if convert_stream is not None else target_fps,
+                conversion=conversion,
             )
             try:
                 # 保管場所が PROJECT_ROOT の外でも projects/<id>/... を返す。
-                fixed_rel = relative_to_root(fixed_path.resolve())
+                fixed_rel = relative_to_root(out_path.resolve())
             except ValueError:
                 fixed_rel = ""
             return {
@@ -4242,6 +4290,7 @@ def get_video_duration(path: str) -> dict[str, Any]:
         "width": meta["width"],
         "height": meta["height"],
         "hasAudio": meta["hasAudio"],
+        "playable": meta["playable"],
         "roundedDuration": max(1, math.ceil(meta["duration"])),
     }
 

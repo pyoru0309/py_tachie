@@ -64,15 +64,55 @@ def reencode_with_gap_fill(
         *video_args,
         "-c:a", "aac",
         "-b:a", "192k",
-        "-movflags", "+faststart",
-        "-progress", "pipe:1",
-        "-nostats",
-        str(dest),
     ]
     _log.info(
         "start: src=%s → %s encoder=%s fps=%d",
         src.name, dest.name, kind_display_name(resolved_kind), target_fps,
     )
+    ok = run_ffmpeg_to_file(
+        cmd, dest, total_duration_sec=total_duration_sec,
+        progress_cb=progress_cb, stderr_cb=stderr_cb,
+    )
+    return ok, resolved_kind
+
+
+def run_ffmpeg_to_file(
+    cmd: list[str],
+    dest: Path,
+    *,
+    total_duration_sec: float | None = None,
+    progress_cb: Callable[[float], None] | None = None,
+    stderr_cb: Callable[[str], None] | None = None,
+) -> bool:
+    """ffmpeg (`cmd` = 出力先を除いた引数) で mp4 を書く。
+
+    途中で失敗した書きかけが素材一覧に出ないよう、別名で書いて成功後に改名する。
+    """
+    part = dest.with_name(dest.name + ".part")
+    cmd = [
+        *cmd,
+        "-movflags", "+faststart",
+        "-progress", "pipe:1",
+        "-nostats", "-loglevel", "error",
+        "-f", "mp4",
+        str(part),
+    ]
+    try:
+        ok = _run_ffmpeg(cmd, dest.name, total_duration_sec, progress_cb, stderr_cb)
+        if ok:
+            part.replace(dest)
+        return ok
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _run_ffmpeg(
+    cmd: list[str],
+    label: str,
+    total_duration_sec: float | None,
+    progress_cb: Callable[[float], None] | None,
+    stderr_cb: Callable[[str], None] | None,
+) -> bool:
     proc = subprocess.Popen(
         cmd,
         cwd=PROJECT_ROOT,
@@ -105,12 +145,12 @@ def reencode_with_gap_fill(
         proc.wait(timeout=5.0)
         if stderr_cb:
             stderr_cb("ffmpeg wait timeout")
-        return False, resolved_kind
+        return False
     except Exception as exc:  # noqa: BLE001
         proc.kill()
         if stderr_cb:
             stderr_cb(f"unexpected error: {exc!r}")
-        return False, resolved_kind
+        return False
 
     if rc != 0:
         err = ""
@@ -122,12 +162,12 @@ def reencode_with_gap_fill(
         if stderr_cb and err:
             stderr_cb(err)
         _log.warning("FAILED rc=%d: %s", rc, err[-500:])
-        return False, resolved_kind
+        return False
 
     if progress_cb:
         progress_cb(1.0)
-    _log.info("OK: %s", dest.name)
-    return True, resolved_kind
+    _log.info("OK: %s", label)
+    return True
 
 
 def write_sidecar(
@@ -138,7 +178,8 @@ def write_sidecar(
     probe: dict,
     encoder_kind_request: str,
     resolved_kind: str,
-    target_fps: int,
+    target_fps: int | None,
+    conversion: dict | None = None,
 ) -> None:
     """fixed 版に対応する sidecar JSON を書く。
 
@@ -146,6 +187,8 @@ def write_sidecar(
     使う。`probe` は probe_pts_gaps の戻り値スナップショット (= 何 gap を埋めたか)。
     `encoder_kind_request` は UI 上の選択 ("hw" / "balanced" / "quality")、
     `resolved_kind` は実際に走ったエンコーダ (= HW 非検出時の fallback も反映)。
+    形式変換 (video_compat) のときは `target_fps` は None (元素材のまま) で、元の形式を
+    `conversion` に残す。
     """
     payload = {
         "originalPath": original_rel,
@@ -154,7 +197,7 @@ def write_sidecar(
         "params": {
             "encoderKindRequest": str(encoder_kind_request),
             "resolvedKind": str(resolved_kind),
-            "targetFps": int(target_fps),
+            "targetFps": int(target_fps) if target_fps else None,
         },
         "probe": {
             "audioDurationSec": probe.get("audioDurationSec"),
@@ -163,6 +206,8 @@ def write_sidecar(
             "gapCount": len(probe.get("gaps") or []),
         },
     }
+    if conversion:
+        payload["conversion"] = conversion
     sidecar_path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8",

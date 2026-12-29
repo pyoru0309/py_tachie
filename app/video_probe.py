@@ -22,6 +22,7 @@ from pathlib import Path
 from .global_config import ffprobe_executable
 from .log_setup import app_logger
 from .paths import PROJECT_ROOT
+from .utils import relative_to_root
 
 _log = app_logger("video_probe")
 
@@ -119,27 +120,36 @@ def load_sidecar(sidecar_path: Path) -> dict | None:
         return None
 
 
+def packed_alpha_paths_for(src_path: Path) -> tuple[Path, Path]:
+    """透過つき素材の変換先 (<basename>.fixed.alpha.mp4) と sidecar JSON の Path。"""
+    fixed = src_path.parent / f"{src_path.stem}.fixed.alpha.mp4"
+    return fixed, fixed.with_name(fixed.name + ".json")
+
+
 def check_existing_fixed(src_path: Path) -> dict | None:
-    """既に .fixed.mp4 + sidecar があり、sidecar の original_sha が今の src と一致するなら
+    """変換済みファイル + sidecar があり、sidecar の original_sha が今の src と一致するなら
     その情報 ({fixedPath, sidecar}) を返す。一致しないか欠けていれば None。
     """
-    fixed_path, sidecar_path = fixed_paths_for(src_path)
-    if not fixed_path.exists():
-        return None
-    sidecar = load_sidecar(sidecar_path)
-    if not sidecar:
+    candidates = []
+    for fixed_path, sidecar_path in (fixed_paths_for(src_path), packed_alpha_paths_for(src_path)):
+        sidecar = load_sidecar(sidecar_path) if fixed_path.exists() else None
+        if sidecar:
+            candidates.append((fixed_path, sidecar))
+    if not candidates:
         return None
     cur_sha = file_sha1_short(src_path)
-    if cur_sha is None or sidecar.get("originalSha1") != cur_sha:
+    if cur_sha is None:
         return None
-    try:
-        rel = fixed_path.resolve().relative_to(PROJECT_ROOT.resolve())
-    except ValueError:
-        return None
-    return {
-        "fixedPath": str(rel).replace("\\", "/"),
-        "sidecar": sidecar,
-    }
+    for fixed_path, sidecar in candidates:
+        if sidecar.get("originalSha1") != cur_sha:
+            continue
+        try:
+            # 保管場所が PROJECT_ROOT の外でも projects/<id>/... を返す。
+            rel = relative_to_root(fixed_path.resolve())
+        except ValueError:
+            continue
+        return {"fixedPath": rel, "sidecar": sidecar}
+    return None
 
 
 def _probe_sample_rate(src_path: Path) -> int | None:

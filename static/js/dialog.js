@@ -35,6 +35,7 @@ import {
   sceneAtFrame,
 } from "./scenario.js";
 import { renderTelopEditor } from "./telop.js";
+import { buildVideoConvertNotice, ensureFixedVideoSource, ensureVideoLayerMeta } from "./video-layer.js";
 import {
   selectedCharacter,
   updateSelectedCharacterFromControls,
@@ -342,6 +343,7 @@ export function fillSceneDialog() {
   if (elements.sceneVideoTrimStart) elements.sceneVideoTrimStart.value = video?.trimStartSec ?? 0;
   if (elements.sceneVideoTrimEnd) elements.sceneVideoTrimEnd.value = video?.trimEndSec ?? "";
   if (elements.sceneVideoMuted) elements.sceneVideoMuted.checked = video?.muted ?? true;
+  refreshSceneVideoConvertNotice();
   renderSceneBgmList();
   fillSceneVisualizerSection();
 }
@@ -952,6 +954,32 @@ function readVisualizerParamsFromControls() {
     }
   }
   return out;
+}
+
+function setSceneVideoSrc(src) {
+  populateAssetSelect(elements.sceneVideoSrc, state.manifest?.videos || [], src);
+  applySceneFieldsFromDialog();
+  refreshSceneVideoConvertNotice();
+}
+
+// 背景動画の素材を選び直したとき。そのまま使えない素材は変換後のものに差し替え、
+// キャンセルなら元の選択に戻す (動画レイヤーと同じ流れ)。
+export async function onSceneVideoSrcChanged() {
+  const previous = bedTarget()?.videoTrack?.src || "";
+  const ensured = await ensureFixedVideoSource(elements.sceneVideoSrc.value);
+  setSceneVideoSrc(ensured === null && elements.sceneVideoSrc.value ? previous : ensured || "");
+}
+
+async function refreshSceneVideoConvertNotice() {
+  const box = elements.sceneVideoConvertNotice;
+  if (!box) return;
+  const src = elements.sceneVideoSrc?.value || "";
+  box.hidden = true;
+  box.replaceChildren();
+  const meta = src ? await ensureVideoLayerMeta(src) : null;
+  if (meta?.playable !== false || elements.sceneVideoSrc?.value !== src) return;
+  box.replaceChildren(buildVideoConvertNotice(src, setSceneVideoSrc));
+  box.hidden = false;
 }
 
 export function readSceneVideoTrack() {

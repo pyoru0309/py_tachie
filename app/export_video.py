@@ -21,6 +21,7 @@ from .paths import CACHE_DIR, PROJECT_ROOT
 
 _log = app_logger("export_video")
 from .timecode import PROJECT_FPS
+from .video_compat import PLAYABLE_CODECS, is_packed_alpha
 
 
 # ---------------------------------------------------------------------------
@@ -369,7 +370,7 @@ def video_metadata(video_path: Path) -> dict[str, Any] | None:
                 "-select_streams",
                 "v:0",
                 "-show_entries",
-                "stream=width,height,duration",
+                "stream=codec_name,width,height,duration",
                 "-show_entries",
                 "format=duration",
                 "-of",
@@ -388,6 +389,7 @@ def video_metadata(video_path: Path) -> dict[str, Any] | None:
         return None
     if result.returncode != 0:
         return None
+    codec = ""
     width = 0
     height = 0
     duration: float | None = None
@@ -397,7 +399,9 @@ def video_metadata(video_path: Path) -> dict[str, Any] | None:
         if not line or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        if key == "width":
+        if key == "codec_name":
+            codec = value
+        elif key == "width":
             try:
                 width = int(value)
             except ValueError:
@@ -452,7 +456,9 @@ def video_metadata(video_path: Path) -> dict[str, Any] | None:
     return {
         "duration": float(final_duration),
         "width": int(width),
-        "height": int(height),
+        # 透過を縦に並べた動画は、見た目の高さ (= 半分) を返す。
+        "height": int(height) // 2 if is_packed_alpha(video_path) else int(height),
+        "playable": codec in PLAYABLE_CODECS,
         "hasAudio": bool(has_audio),
     }
 
@@ -609,6 +615,25 @@ def _scene_total_duration(scene: dict[str, Any], *, include_telops: bool = True)
     return max(1, end_frame) / float(fps)
 
 
+def video_layer_speed(vl: dict[str, Any]) -> float:
+    """動画レイヤーの再生速度 (JS の videoLayerSpeed と同じ)。"""
+    try:
+        speed = float(vl.get("speed") or 1.0)
+    except (TypeError, ValueError):
+        return 1.0
+    return max(0.25, min(4.0, speed)) if speed > 0 else 1.0
+
+
+def video_layer_span_sec(vl: dict[str, Any], segment_sec: float) -> float:
+    """動画レイヤーのタイムライン上の長さ (秒)。JS の videoLayerSpanSec と同じ式。
+
+    ``segment_sec`` は素材の使用範囲 (trim) を 1 回通した長さ。
+    """
+    if vl.get("loop") and (vl.get("loopDurationFrame") or 0) > 0:
+        return float(vl["loopDurationFrame"]) / PROJECT_FPS
+    return max(0.0, segment_sec) / video_layer_speed(vl)
+
+
 def _make_single_cut_scene(orig_scene: dict[str, Any], cut: dict[str, Any]) -> dict[str, Any]:
     """元 scene の background/videoTrack/bgmTracks/telops を引き継ぎつつ、
     指定 cut だけを 1 つ持つ新しい scene を返す (時間軸は cut 開始 = 0)。
@@ -720,7 +745,9 @@ def _make_single_cut_scene(orig_scene: dict[str, Any], cut: dict[str, Any]) -> d
         if trim_end is None or trim_end <= trim_start:
             # 解決不能 / 不正範囲: drop (映像も音声も出さない)
             continue
-        span_sec = trim_end - trim_start
+        speed = video_layer_speed(vl)
+        segment_sec = trim_end - trim_start
+        span_sec = video_layer_span_sec(vl, segment_sec)
         old_vl_start_sec = old_vl_start_frame / fps_f
         old_vl_end_sec = old_vl_start_sec + span_sec
         overlap_start = max(old_vl_start_sec, old_start_sec)
@@ -734,8 +761,15 @@ def _make_single_cut_scene(orig_scene: dict[str, Any], cut: dict[str, Any]) -> d
         overlap_local_end = overlap_end - old_vl_start_sec      # > overlap_local_start
         new_vl = dict(vl)
         new_vl["startFrame"] = int(round(new_start_sec * fps_f))
-        new_vl["trimStartSec"] = round(trim_start + overlap_local_start, 3)
-        new_vl["trimEndSec"] = round(trim_start + overlap_local_end, 3)
+        if vl.get("loop"):
+            # 使用範囲はそのまま、カットに掛かる長さと、繰り返しの途中からの頭出しにする
+            offset = float(vl.get("loopOffsetSec") or 0.0) + overlap_local_start * speed
+            new_vl["trimEndSec"] = round(trim_end, 3)
+            new_vl["loopDurationFrame"] = max(1, int(round((overlap_end - overlap_start) * fps_f)))
+            new_vl["loopOffsetSec"] = round(offset % segment_sec, 3)
+        else:
+            new_vl["trimStartSec"] = round(trim_start + overlap_local_start * speed, 3)
+            new_vl["trimEndSec"] = round(trim_start + overlap_local_end * speed, 3)
         new_video_layers.append(new_vl)
 
     new_scene = dict(orig_scene)
@@ -835,6 +869,7 @@ def merge_contiguous_audio_video_layers(
       - layer 一致
       - 直前 group の trimEndSec ≈ 次 layer の trimStartSec (素材内連続)
       - 直前 group の終端 frame ≈ 次 layer の startFrame (timeline 連続)
+      - 速度が一致し、どちらもループでない
       - volume 一致 (mux で adelay/volume を group 単位 1 回ずつしか掛けない設計)
       - 境界に fade なし (= 分割で fadeIn/Out を 0 化した綺麗な継ぎ目だけマージ)
       - muted=False (呼び出し側で muted=True は除外済みの前提だが防御で再確認)
@@ -890,12 +925,16 @@ def merge_contiguous_audio_video_layers(
         fade_in_active = bool(vl.get("fadeInEnabled"))
         fade_out_active = bool(vl.get("fadeOutEnabled"))
         start_frame = int(vl.get("startFrame") or 0)
+        speed = video_layer_speed(vl)
+        loop = bool(vl.get("loop"))
 
         # 直前 group とマージ可能か?
         if groups:
             g = groups[-1]
             mergeable = (
                 g["src"] == vl.get("src")
+                and not g["loop"] and not loop
+                and g["speed"] == speed
                 and g["layer"] == (vl.get("layer") or "above_bg")
                 and abs(g["trimEndSec"] - trim_start) < 0.05
                 and abs(g["_endFrame"] - start_frame) <= 1
@@ -906,7 +945,7 @@ def merge_contiguous_audio_video_layers(
             if mergeable:
                 g["trimEndSec"] = trim_end_val
                 g["_endFrame"] = int(round(
-                    g["startFrame"] + (trim_end_val - g["trimStartSec"]) * fps_f
+                    g["startFrame"] + (trim_end_val - g["trimStartSec"]) / speed * fps_f
                 ))
                 g["_lastFadeOut"] = fade_out_active
                 # 末尾メンバーの fadeOut を group の値として持ち回す。
@@ -940,16 +979,52 @@ def merge_contiguous_audio_video_layers(
             "trimStartSec": trim_start,
             "trimEndSec": trim_end_val,
             "volume": volume_val,
+            "speed": speed,
+            "loop": loop,
+            "loopDurationFrame": vl.get("loopDurationFrame"),
+            "loopOffsetSec": vl.get("loopOffsetSec"),
             # group 全体の fade 情報。VL audio に afade を被せるための値を保持する。
             "fadeInEnabled": bool(fade_in_active),
             "fadeInSec": first_fade_in_sec,
             "fadeOutEnabled": bool(fade_out_active),
             "fadeOutSec": last_fade_out_sec,
-            "_endFrame": int(round(start_frame + (trim_end_val - trim_start) * fps_f)),
+            "_endFrame": int(round(start_frame + (trim_end_val - trim_start) / speed * fps_f)),
             "_lastFadeOut": fade_out_active,
             "_members": [vl],
         })
     return groups
+
+
+def _video_layer_playback_filters(vl: dict[str, Any], duration: float) -> list[str]:
+    """動画レイヤー音声のループと速度変更のフィルタ。等倍・ループ無しなら空。
+
+    映像側 (video-layer-time.js) と同じく「使用範囲を繰り返す → 速度を掛ける」の順。
+    ``duration`` は掛け終わったあとの長さ。音の高さは atempo で保つ (プレビューの
+    preservesPitch と同じ)。
+    """
+    speed = video_layer_speed(vl)
+    parts: list[str] = []
+    if vl.get("loop"):
+        segment = max(0.05, float(vl["trimEndSec"]) - float(vl["trimStartSec"]))
+        offset = max(0.0, float(vl.get("loopOffsetSec") or 0.0)) % segment
+        samples = max(1, int(round(segment * 48000)))
+        # 音声が映像より少し短い素材でも 1 周の長さを映像とそろえる。そろえないと
+        # 周回ごとに音が前へずれていく。
+        parts += [
+            "aresample=48000",
+            f"apad=whole_len={samples}",
+            f"atrim=end_sample={samples}",
+            f"aloop=loop=-1:size={samples}",
+            f"atrim=start={offset:.6f}:duration={duration * speed:.6f}",
+            "asetpts=PTS-STARTPTS",
+        ]
+    if abs(speed - 1.0) > 1e-4:
+        # 1 段の atempo は 0.5 倍までなので、それより遅いときは 2 段に分ける
+        if speed < 0.5:
+            parts.append("atempo=0.5")
+            speed /= 0.5
+        parts.append(f"atempo={speed:.6f}")
+    return parts
 
 
 def _build_audio_amix_segments(
@@ -1259,7 +1334,8 @@ def _build_audio_amix_segments(
         # 注: afade は **adelay の前** に置く。adelay 後の時間軸は scene 内位置に
         # シフトされてしまい `afade=t=out:st=...` の意味が崩れるため、clip-internal
         # な 0..vl_duration の時間軸で fade を完結させてから shift する。
-        parts: list[str] = ["asetpts=PTS-STARTPTS"]
+        playback = _video_layer_playback_filters(vl, vl_duration)
+        parts: list[str] = ["asetpts=PTS-STARTPTS", *playback]
         if fade_in > 0:
             parts.append(f"afade=t=in:st=0:d={fade_in:.3f}")
         if fade_out > 0 and vl_duration > 0:
@@ -1269,6 +1345,8 @@ def _build_audio_amix_segments(
             parts.append(f"volume={volume:.3f}")
         if delay_ms > 0:
             parts.append(f"adelay={delay_ms}|{delay_ms}")
+            if playback:
+                parts.append(PTS_RESET_AFTER_DELAY)
         parts.append(f"apad=whole_dur={scene_duration:.3f}")
         parts.append(f"atrim=duration={scene_duration:.3f}")
         parts.append(AMIX_BRANCH_NORMALIZE_LONG)

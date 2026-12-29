@@ -93,6 +93,7 @@ import {
 } from "./telop.js";
 import { mapVideoLayerSec } from "./video-layer-time.js";
 import { computeVideoFit } from "./effects/video-fit.js";
+import { applyPackedAlpha, isPackedAlphaSrc } from "./effects/packed-alpha.js";
 import { MOUTH_VOWEL_KEYS, resolveMouthTexture } from "/static/js/lipsync.js";
 import { ensureVerticalGlyphsForTelops } from "./text-vertical.js";
 
@@ -418,6 +419,7 @@ async function buildBackground(scene, world, layerData, urls, renderer, videoPro
   if (videoProvider && layerData?.hasVideoTrack) {
     const videoTex = videoProvider.getTexture();
     const mesh = makePlane(rect.width, rect.height, videoTex, ORDER_BG_IMAGE, rect.x, rect.y);
+    if (isPackedAlphaSrc(layerData.videoTrack?.src)) applyPackedAlpha(mesh.material);
     world.add(mesh);
     result.mesh = mesh;
     result.videoProvider = videoProvider;
@@ -616,6 +618,7 @@ async function buildVideoLayers(
       fitResult.planeX,
       fitResult.planeY,
     );
+    if (isPackedAlphaSrc(layer.src)) applyPackedAlpha(mesh.material);
     // 初期状態は非表示 (= update で sceneSec が来てから判定)。
     mesh.visible = false;
     scene.add(mesh);
@@ -2499,6 +2502,7 @@ export async function buildGapScene({
         fitResult.planeX,
         fitResult.planeY,
       );
+      if (isPackedAlphaSrc(layer.src)) applyPackedAlpha(mesh.material);
       mesh.visible = false;
       scene.add(mesh);
       // durationSec は固定で持たず、毎フレーム videoLayerDurations から参照する。

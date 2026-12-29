@@ -55,6 +55,9 @@ export class VideoTextureProvider {
     if (!videoElement) throw new Error("VideoTextureProvider: videoElement is required");
     this.videoElement = videoElement;
     this.texture = _configureBackgroundTexture(new THREE.VideoTexture(videoElement));
+    // VideoTexture は「次に新しいフレームが出たとき」しか転送しない。停止中の <video> は
+    // もう新しいフレームを出さないので、今出ている絵を自分で転送しないと黒いままになる。
+    if (videoElement.readyState >= 2 /* HAVE_CURRENT_DATA */) this.texture.needsUpdate = true;
     this._disposed = false;
   }
 
@@ -474,6 +477,12 @@ export class WebCodecsVideoProvider {
     file.flush();
     if (all.length === 0) throw new Error("MP4 sample 抽出が空 (= demux 失敗)");
 
+    // B-frame 入りの MP4 は、並べ替えのぶん CTS が後ろにずれていて、edit list の
+    // media_time がそれを打ち消す。<video> (プレビュー) は適用するので書き出しも合わせる。
+    // 合わせないと書き出しだけ映像が 2 フレームほど遅れる。
+    const editOffset = _editListOffset(file, trackInfo);
+    if (editOffset > 0) for (const s of all) s.cts -= editOffset;
+
     const samples = all.slice().sort((a, b) => a.dts - b.dts);
     const lastByCts = all.reduce((m, s) => (s.cts > m.cts ? s : m), all[0]);
     const totalSec = (lastByCts.cts + lastByCts.duration) / timescale;
@@ -526,6 +535,8 @@ export class WebCodecsVideoProvider {
     //   抱え込んで枯渇を悪化させ自身が resolve しなくなっていた。
     const _drainBeforeTarget = () => {
       while (this.decodedQueue.length > 0) {
+        // 素材の終端を超えた target では、最後の 1 枚を hold 用に残す。
+        if (this.decodedQueue.length === 1 && this.nextSampleIdx >= this.samples.length) break;
         const f0 = this.decodedQueue[0];
         if ((f0.timestamp + f0.duration) <= targetUs) {
           try { this.decodedQueue.shift().close(); } catch (_) {}
@@ -535,7 +546,8 @@ export class WebCodecsVideoProvider {
       }
     };
     let flushed = false;
-    while (this._lastQueueEndUs() < targetUs) {
+    // 終わりがちょうど target のフレームは target を含まない (次のフレームが要る)。
+    while (this._lastQueueEndUs() <= targetUs) {
       _checkDeadline();
       if (this.decoderError) throw this.decoderError;
       if (this.decodedQueue.length > maxOutput) maxOutput = this.decodedQueue.length;
@@ -647,6 +659,13 @@ export class WebCodecsVideoProvider {
     this.ctx = null;
     this.samples = [];
   }
+}
+
+// 表示の先頭にあたる CTS (track の timescale)。edit list が無ければ 0。
+function _editListOffset(file, trackInfo) {
+  const trakBox = file.moov.traks.find((t) => t.tkhd.track_id === trackInfo.id);
+  const entry = (trakBox?.edts?.elst?.entries || []).find((e) => e.media_time >= 0);
+  return Number(entry?.media_time) || 0;
 }
 
 // avcC / hvcC / vpcC 等の codec description を mp4box から取り出して Uint8Array で返す。

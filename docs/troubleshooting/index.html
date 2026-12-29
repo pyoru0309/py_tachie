@@ -1182,6 +1182,17 @@
   <a href="#_11" class="md-nav__link">
     <span class="md-ellipsis">
       
+        動画を置いたのにプレビューに映らない / 画面が真っ黒になる
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_12" class="md-nav__link">
+    <span class="md-ellipsis">
+      
         動画レイヤーの音声が後半でズレる / 「再エンコードしますか？」と聞かれる
       
     </span>
@@ -1201,7 +1212,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_12" class="md-nav__link">
+  <a href="#_13" class="md-nav__link">
     <span class="md-ellipsis">
       
         プロジェクトを別環境に持って行きたい
@@ -1223,7 +1234,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_13" class="md-nav__link">
+  <a href="#_14" class="md-nav__link">
     <span class="md-ellipsis">
       
         ライブプレビューが重い / もたつく
@@ -1256,7 +1267,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_14" class="md-nav__link">
+  <a href="#_15" class="md-nav__link">
     <span class="md-ellipsis">
       
         起動はするが書き出しキャッシュが肥大化する
@@ -1267,7 +1278,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_15" class="md-nav__link">
+  <a href="#_16" class="md-nav__link">
     <span class="md-ellipsis">
       
         効果音をループ + 区間指定で使うと、書き出しで指定区間を超えて鳴り続ける
@@ -1483,6 +1494,17 @@
   <a href="#_11" class="md-nav__link">
     <span class="md-ellipsis">
       
+        動画を置いたのにプレビューに映らない / 画面が真っ黒になる
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_12" class="md-nav__link">
+    <span class="md-ellipsis">
+      
         動画レイヤーの音声が後半でズレる / 「再エンコードしますか？」と聞かれる
       
     </span>
@@ -1502,7 +1524,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_12" class="md-nav__link">
+  <a href="#_13" class="md-nav__link">
     <span class="md-ellipsis">
       
         プロジェクトを別環境に持って行きたい
@@ -1524,7 +1546,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_13" class="md-nav__link">
+  <a href="#_14" class="md-nav__link">
     <span class="md-ellipsis">
       
         ライブプレビューが重い / もたつく
@@ -1557,7 +1579,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_14" class="md-nav__link">
+  <a href="#_15" class="md-nav__link">
     <span class="md-ellipsis">
       
         起動はするが書き出しキャッシュが肥大化する
@@ -1568,7 +1590,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_15" class="md-nav__link">
+  <a href="#_16" class="md-nav__link">
     <span class="md-ellipsis">
       
         効果音をループ + 区間指定で使うと、書き出しで指定区間を超えて鳴り続ける
@@ -1699,7 +1721,9 @@
 <li>保存後は自動で素材再スキャンが走り、新しい weight が右パネルのフォントセレクタに反映されます。</li>
 <li>「自動 (xxx)」を選び直せば override を解除できます。</li>
 </ul>
-<h2 id="_11">動画レイヤーの音声が後半でズレる / 「再エンコードしますか？」と聞かれる<a class="headerlink" href="#_11" title="Permanent link">&para;</a></h2>
+<h2 id="_11">動画を置いたのにプレビューに映らない / 画面が真っ黒になる<a class="headerlink" href="#_11" title="Permanent link">&para;</a></h2>
+<p>QuickTime の PNG・アニメーション・ProRes など、ブラウザで再生できない形式の MOV です。動画レイヤーを選択し、編集パネルの <code>再生できる形式に変換</code> を押してください（背景動画はシーン設定に同じボタンが出ます）。背景が透明な素材は透明のまま変換されます。詳しくは <a href="../reference/editor/">編集画面リファレンスの「再生できない形式の動画を変換する」</a> を参照してください。</p>
+<h2 id="_12">動画レイヤーの音声が後半でズレる / 「再エンコードしますか？」と聞かれる<a class="headerlink" href="#_12" title="Permanent link">&para;</a></h2>
 <p>NVIDIA ShadowPlay などのゲーム録画 MP4 はフレームドロップ箇所で PTS (映像タイムスタンプ) が飛ぶことがあり、そのままだと動画レイヤーの音声が後半で実時間と数百 ms 単位でズレます。</p>
 <p>立ち絵システムは動画レイヤーで素材を選んだ直後に PTS gap を検査し、合計 50 ms を超えるとダイアログで再エンコードを促します。</p>
 <ul>
@@ -1711,7 +1735,7 @@
 <h2 id="cdn">オフラインで動かしたい (CDN を使いたくない)<a class="headerlink" href="#cdn" title="Permanent link">&para;</a></h2>
 <p>three.js / mp4box.js は既定では <code>static/vendor/</code> のローカル版を見て、無ければ jsdelivr CDN にフォールバックします。社内環境でインターネットを切る前に、ネットワークが繋がる環境で 1 回だけ全体設定 → 環境 → <code>JS ライブラリのインストール</code> を押してください。<code>static/vendor/three/&lt;ver&gt;/</code> と <code>static/vendor/mp4box/&lt;ver&gt;/</code> に展開され、以後は CDN 不要で起動できます。</p>
 <p><code>CDN を使う</code> チェックは「ローカル版があっても CDN を使う」モードです。デバッグ用なので通常は OFF のままで問題ありません。</p>
-<h2 id="_12">プロジェクトを別環境に持って行きたい<a class="headerlink" href="#_12" title="Permanent link">&para;</a></h2>
+<h2 id="_13">プロジェクトを別環境に持って行きたい<a class="headerlink" href="#_13" title="Permanent link">&para;</a></h2>
 <p>各プロジェクトカードの <code>アーカイブ</code> ボタンで <code>&lt;タイトル&gt;.splite.zip</code> がダウンロードできます。別環境のダッシュボード上部の <code>読み込み</code> ボタンで取り込めば、シナリオ・設定・固有素材が復元されます。</p>
 <ul>
 <li>古いスキーマ (例: v3) で書き出した zip を最新版で読み込んでも、自動で v4 に migration されます。</li>
@@ -1725,7 +1749,7 @@
 <li>複雑なレイヤー効果やクリッピングは作画ツール側でラスタライズしてから保存してください。</li>
 <li>縦横上限を小さく設定すると等倍縮小されます。元解像度を保ちたいときは <code>0</code> にしてください。</li>
 </ul>
-<h2 id="_13">ライブプレビューが重い / もたつく<a class="headerlink" href="#_13" title="Permanent link">&para;</a></h2>
+<h2 id="_14">ライブプレビューが重い / もたつく<a class="headerlink" href="#_14" title="Permanent link">&para;</a></h2>
 <ul>
 <li>動画背景 (<code>videoTrack</code>) が長い場合は、シーン分割を検討してください。</li>
 <li>全体設定の <code>静音モード</code> を ON にすると uvicorn のアクセスログが抑制され、コンソール出力のオーバーヘッドが減ります。</li>
@@ -1743,14 +1767,14 @@
 <li><code>Cmd/Ctrl+Z</code> / <code>Cmd+Shift+Z</code> (または <code>Cmd/Ctrl+Y</code>) はテキスト入力中は OS のネイティブ動作 (フォーム単位の Undo) を優先します。タイムライン canvas など、フォーム外をクリックしてから操作してください。</li>
 <li>履歴サイズは全体設定で 1〜500 まで変更できます。長尺シナリオで履歴をたくさん残したいときは大きめにしてください。</li>
 </ul>
-<h2 id="_14">起動はするが書き出しキャッシュが肥大化する<a class="headerlink" href="#_14" title="Permanent link">&para;</a></h2>
+<h2 id="_15">起動はするが書き出しキャッシュが肥大化する<a class="headerlink" href="#_15" title="Permanent link">&para;</a></h2>
 <ul>
 <li><code>projects/&lt;project_id&gt;/cache/</code> は安全に削除して問題ありません。GL プレビューの中間 PNG (<code>preview/</code>) と口パク解析データ (<code>lipsync/</code>) は次回開いたときに必要分だけ自動再生成されます。</li>
 <li>手動で空にするには <strong>アセット管理ダイアログ → キャッシュ タブ</strong> を使ってください。プロジェクト別 / 共有 / 全削除のいずれかを選べます。<code>thumbnail.png</code> は削除対象から外れているのでプロジェクト一覧表示は壊れません。</li>
 <li><strong>起動時に自動間引き</strong> する設定が既定で ON です (mtime が 30 日より古いものを削除)。期間は <code>全体設定 → キャッシュ</code> タブで変更できます (<code>1〜365</code> 日)。</li>
 <li>書き出し時の中間ファイル (rawvideo パイプ) は処理が完了すると自動で消えます。途中で強制終了した場合は <code>cache/</code> 以下に残骸が残ることがあるので、上記のキャッシュタブから掃除してください。</li>
 </ul>
-<h2 id="_15">効果音をループ + 区間指定で使うと、書き出しで指定区間を超えて鳴り続ける<a class="headerlink" href="#_15" title="Permanent link">&para;</a></h2>
+<h2 id="_16">効果音をループ + 区間指定で使うと、書き出しで指定区間を超えて鳴り続ける<a class="headerlink" href="#_16" title="Permanent link">&para;</a></h2>
 <ul>
 <li>バージョン 2026-05-22 より前で、効果音に <strong>「ループ ON」+「素材内の頭出し (<code>audioOffsetSec</code> &gt; 0)」+「区間長 (<code>durationFrame</code>) が <code>素材残尺 - audioOffsetSec</code> より長い」</strong> という条件が揃ったときに、書き出し側で指定区間を最大「素材残尺」分だけ超えて鳴り続ける不具合がありました。プレビューでは正常に止まるため気付きにくい不具合です。</li>
 <li>現在は ffmpeg の <code>-stream_loop -1</code> + 入力側 <code>-ss</code> の組合せをやめて、フィルタ側 <code>atrim=start=offset:duration=region</code> に切り替えることで解消しています。最新版に更新後、もし同様の症状に遭遇したら、当該プロジェクトを開き直して再書き出ししてみてください (シナリオ側に変更は不要です)。</li>

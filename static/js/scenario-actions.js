@@ -2,6 +2,7 @@
 // state.scenario / state.selectedCutId / state.history を読み書きする中核。
 // loadCut / renderCutList / payload / scheduleScenarioSave / saveScenario が外部からも参照される。
 
+import { videoLayerSpanSec, videoLayerSegmentPos } from "./renderer/video-layer-time.js";
 import { state } from "./state.js";
 import { normalizeAudioDelay } from "./co-speakers-core.js";
 import { elements } from "./elements.js";
@@ -1788,24 +1789,32 @@ export function splitSelectedVideoLayer() {
   const assetDurSec = Number(meta?.duration) || 0;
   const trimStart = videoLayerTrimStartSec(vl);
   const trimEnd = videoLayerTrimEndSec(vl, assetDurSec);
-  const spanSec = Math.max(0, trimEnd - trimStart);
-  const endFrame = startFrame + Math.round(spanSec * PROJECT_FPS);
+  const segSec = Math.max(0, trimEnd - trimStart);
+  const durationFrame = Math.round(videoLayerSpanSec(vl, segSec, PROJECT_FPS) * PROJECT_FPS);
+  const endFrame = startFrame + durationFrame;
   if (playheadFrame <= startFrame || playheadFrame >= endFrame) {
     showToast("再生位置が動画の範囲外です");
     return;
   }
   const splitOffsetFrames = playheadFrame - startFrame;
-  const splitOffsetSec = splitOffsetFrames / PROJECT_FPS;
-  // 元 / 続きの素材内位置 (= trim 範囲を [trimStart, splitPoint], [splitPoint, trimEnd] に割る)
-  const splitTrimSec = trimStart + splitOffsetSec;
+  const { pos } = videoLayerSegmentPos(vl, splitOffsetFrames / PROJECT_FPS, segSec);
   const clone = { ...vl, id: generateVideoLayerId() };
   clone.startFrame = playheadFrame;
-  clone.trimStartSec = Number(splitTrimSec.toFixed(3));
-  clone.trimEndSec = Number(trimEnd.toFixed(3));
+  if (vl.loop) {
+    // 使用範囲は両方とも同じまま、長さを分け、続きは繰り返しの途中から始める。
+    clone.loopDurationFrame = durationFrame - splitOffsetFrames;
+    clone.loopOffsetSec = Number(pos.toFixed(3));
+    vl.loopDurationFrame = splitOffsetFrames;
+  } else {
+    // 素材内位置 (= trim 範囲を [trimStart, splitPoint], [splitPoint, trimEnd] に割る)
+    const splitTrimSec = Number((trimStart + pos).toFixed(3));
+    clone.trimStartSec = splitTrimSec;
+    clone.trimEndSec = Number(trimEnd.toFixed(3));
+    vl.trimEndSec = splitTrimSec;
+  }
   // フェード境界は SE と同じく継ぎ目を 0 にする (二重 fade 回避)
   clone.fadeInEnabled = false;
   // 元側
-  vl.trimEndSec = Number(splitTrimSec.toFixed(3));
   vl.fadeOutEnabled = false;
   list.push(clone);
   list.sort((a, b) => videoLayerStartFrame(a) - videoLayerStartFrame(b));

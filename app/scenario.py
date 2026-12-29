@@ -2563,8 +2563,9 @@ def _normalize_video_layer(vl: dict[str, Any], index: int) -> dict[str, Any] | N
     - `src` は manifest 経由で解決される相対パス (例 `assets/videos/title.mp4`)。
       未指定 (空文字) のものはドロップする。
     - 開始位置はフレーム単位 (PROJECT_FPS=24)。旧プロジェクト互換の `startSec` も読む。
-    - `durationFrame` は持たない (タイムライン上の長さは trim 範囲から派生)。
-    - `loop` / `speed` は持たない (等倍再生のみ / loop なし)。
+    - `durationFrame` は持たない (タイムライン上の長さは trim 範囲・speed・loop から派生)。
+    - `speed` は再生速度 (0.25〜4.0)。`loop` が真なら trim 範囲を `loopDurationFrame`
+      (null = 1 回分) まで繰り返す。`loopOffsetSec` は 1 周目の頭出し (使用範囲の先頭からの秒)。
     - `layer` は `above_bg` / `above_fg` の 2 値のみ。
     - `scale` は 0.05〜4.0 でクランプ (縦横比維持の追加倍率)。
     """
@@ -2626,6 +2627,19 @@ def _normalize_video_layer(vl: dict[str, Any], index: int) -> dict[str, Any] | N
         fade_out_sec = max(0.0, min(60.0, float(vl.get("fadeOutSec") or 0.0)))
     except (TypeError, ValueError):
         fade_out_sec = 0.0
+    try:
+        speed = float(vl.get("speed") or 1.0)
+        speed = max(0.25, min(4.0, speed)) if speed > 0 else 1.0
+    except (TypeError, ValueError):
+        speed = 1.0
+    try:
+        loop_duration = int(round(float(vl.get("loopDurationFrame") or 0)))
+    except (TypeError, ValueError, OverflowError):
+        loop_duration = 0
+    try:
+        loop_offset = max(0.0, float(vl.get("loopOffsetSec") or 0.0))
+    except (TypeError, ValueError):
+        loop_offset = 0.0
     return {
         "id": str(vl.get("id") or f"vl_{index:03d}"),
         "src": src,
@@ -2633,6 +2647,10 @@ def _normalize_video_layer(vl: dict[str, Any], index: int) -> dict[str, Any] | N
         "startFrame": int(start_frame),
         "trimStartSec": round(trim_start, 3),
         "trimEndSec": round(trim_end, 3) if trim_end is not None else None,
+        "speed": round(speed, 3),
+        "loop": bool(vl.get("loop") or False),
+        "loopDurationFrame": loop_duration if loop_duration > 0 else None,
+        "loopOffsetSec": round(loop_offset, 3),
         "fit": fit,
         "scale": round(scale, 3),
         "offsetX": round(offset_x, 1),

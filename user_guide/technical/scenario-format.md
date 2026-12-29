@@ -51,6 +51,10 @@
           "startFrame": 0,
           "trimStartSec": 0.0,
           "trimEndSec": 3.0,
+          "speed": 1.0,
+          "loop": false,
+          "loopDurationFrame": null,
+          "loopOffsetSec": 0.0,
           "fit": "contain",
           "scale": 1.0,
           "offsetX": 0,
@@ -128,6 +132,10 @@ MIDI の時刻はそのトラックの音源ファイルの時刻 (トリム・�
 | `src` | manifest 経由で解決される動画パス (`assets/videos/...`) |
 | `startFrame` | シーン頭からの配置フレーム (= タイムライン上の位置) |
 | `trimStartSec` / `trimEndSec` | 動画素材内の使用範囲秒。`trimEndSec=null` は素材末尾まで |
+| `speed` | 再生速度 (0.25〜4.0、既定 1.0) |
+| `loop` | true で使用範囲を繰り返す |
+| `loopDurationFrame` | ループ時のタイムライン上の長さ (フレーム)。`null` は 1 回分 |
+| `loopOffsetSec` | ループの 1 周目の頭出し (使用範囲の先頭からの秒)。ループ中のクリップを分割した続き側などに入る |
 | `fit` | `contain` / `cover` / `fill` |
 | `scale` | fit 適用後の追加倍率 (縦横比維持、0.05〜4.0) |
 | `offsetX` / `offsetY` | 中央アンカーからのピクセルオフセット (+X=右、+Y=下、±2000) |
@@ -137,9 +145,9 @@ MIDI の時刻はそのトラックの音源ファイルの時刻 (トリム・�
 | `fadeOutEnabled` / `fadeOutSec` | フェードアウトの有無と秒数 (0〜60) |
 | `muted` / `volume` | 音声ミュートと音量 (0.0〜2.0) |
 
-`durationFrame` は持たず、タイムライン上の長さは `(trimEndSec - trimStartSec)` から派生します。loop / 速度変更は省略 (等倍再生のみ)。同一 `layer` 内では時間軸の重なり禁止 (UI のドラッグ / 複製は隣接位置にスナップ吐き出し)。異なる `layer` であれば時間軸で重ねられます。
+`durationFrame` は持たず、タイムライン上の長さは `(trimEndSec - trimStartSec) / speed`、ループ中は `loopDurationFrame` です。同一 `layer` 内では時間軸の重なり禁止 (UI のドラッグ / 複製は隣接位置にスナップ吐き出し)。異なる `layer` であれば時間軸で重ねられます。
 
-書き出しの映像は client 側で per-layer `WebCodecsVideoProvider` を起動して frame を GL に焼き、音声は server 側で `-ss trim / -t span` + `adelay startFrame換算ms` + `volume` で `amix` に合流します (音声ストリーム無しの動画は ffprobe で自動判定して amix から除外)。
+書き出しの映像は client 側で per-layer `WebCodecsVideoProvider` を起動して frame を GL に焼き、音声は server 側で `-ss trim / -t span` + (ループ・速度変更時は `aloop` / `atempo`) + `adelay startFrame換算ms` + `volume` で `amix` に合流します (音声ストリーム無しの動画は ffprobe で自動判定して amix から除外)。
 
 ## カット
 

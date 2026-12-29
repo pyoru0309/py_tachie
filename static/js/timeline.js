@@ -1,3 +1,4 @@
+import { videoLayerSpeed } from "./renderer/video-layer-time.js";
 import { state } from "./state.js";
 import { elements } from "./elements.js";
 import {
@@ -23,6 +24,7 @@ import {
   videoLayerStartFrame,
   videoLayerStartSec,
   videoLayerDurationSec,
+  videoLayerSegmentSec,
   videoLayerTrimStartSec,
   videoLayerTrimEndSec,
   itemLane,
@@ -43,6 +45,7 @@ import {
   overlappingTelopIds,
   resolveTelopLaneOverlaps,
 } from "./telop-overlap.js";
+import { waveformDisplayGain, waveformPlacement } from "./timeline-waveform.js";
 
 let deps = {
   selectTelop: () => {},
@@ -222,7 +225,7 @@ state.timeline = {
   hoverCursor: "default",
   scrollTopV: 0,   // R2: telop/se/vl レーン群の縦スクロール量 (px)
 };
-state.timelineWaveform = null;        // { src, trimStartSec, msResolution, durationSec, peaks }
+state.timelineWaveform = null;        // { src, sceneId, trimStartSec, msResolution, durationSec, peaks, displayGain }
 state.timelineWaveformLoading = false;
 state.timelineWaveformLoadingKey = null;
 state.timelineWaveformToken = 0;
@@ -259,8 +262,10 @@ export function timelineEffectiveDurationSec() {
   }
   const wave = state.timelineWaveform;
   if (wave) {
+    const place = waveformPlacement(wave.sceneId, state.scenario);
     const span = Math.max(0, (wave.durationSec || 0) - (wave.trimStartSec || 0));
-    if (span > total) total = span;
+    const end = Math.min(place.endSec, place.startSec + span);
+    if (end > total) total = end;
   }
   return total > 0 ? total : 1;
 }
@@ -553,16 +558,19 @@ function drawTimelineWaveform(ctx, view) {
   }
   const halfH = layout.waveHeight / 2 - 2;
   const msPerPx = 1000 / pxPerSec;
-  const trimStart = wave.trimStartSec || 0;
+  const place = waveformPlacement(wave.sceneId, state.scenario);
+  // タイムライン上の秒 → 音源ファイル内の秒
+  const toFileSec = (wave.trimStartSec || 0) - place.startSec;
+  const gain = halfH * (wave.displayGain || 1);
   ctx.fillStyle = palette.accent;
   ctx.globalAlpha = 0.85;
   ctx.beginPath();
   // 仮想スクロール: 可視範囲のピクセル列だけを走査する。
-  const pxStart = Math.max(0, Math.floor(scrollLeft));
-  const pxEnd = Math.min(cssW, Math.ceil(scrollLeft + viewportW));
+  const pxStart = Math.max(0, Math.floor(scrollLeft), Math.round(place.startSec * pxPerSec));
+  const pxEnd = Math.min(cssW, Math.ceil(scrollLeft + viewportW), Math.round(place.endSec * pxPerSec));
   for (let px = pxStart; px < pxEnd; px += 1) {
-    const tStart = (px * msPerPx) / 1000 + trimStart;
-    const tEnd = ((px + 1) * msPerPx) / 1000 + trimStart;
+    const tStart = (px * msPerPx) / 1000 + toFileSec;
+    const tEnd = ((px + 1) * msPerPx) / 1000 + toFileSec;
     if (tStart >= wave.durationSec) break;
     const bStart = Math.max(0, Math.floor((tStart * 1000) / wave.msResolution));
     const bEnd = Math.min(wave.peaks.length / 2, Math.ceil((tEnd * 1000) / wave.msResolution));
@@ -574,8 +582,8 @@ function drawTimelineWaveform(ctx, view) {
       if (v0 < mn) mn = v0;
       if (v1 > mx) mx = v1;
     }
-    const yTop = midY + mn * halfH;
-    const yBot = midY + mx * halfH;
+    const yTop = midY + mn * gain;
+    const yBot = midY + mx * gain;
     ctx.rect(px, yTop, 1, Math.max(1, yBot - yTop));
   }
   ctx.fill();
@@ -901,6 +909,7 @@ function ensureVideoLayerDuration(src) {
           width: Number(data.width) || 0,
           height: Number(data.height) || 0,
           hasAudio: !!data.hasAudio,
+          playable: data.playable !== false,
         });
         drawTimeline();
       }
@@ -941,6 +950,22 @@ function isVideoLayerSelected(vlId) {
   return false;
 }
 
+// ループの継ぎ目 (素材が先頭に戻る位置) に細い縦線を引く。
+function _drawVideoLayerLoopMarks(ctx, vl, r, view, color) {
+  if (!vl.loop) return;
+  const seg = videoLayerSegmentSec(vl, Number(state.videoLayerDurations?.get(vl.src)?.duration) || 0);
+  const stepPx = (seg / videoLayerSpeed(vl)) * view.pxPerSec;
+  if (!(stepPx >= 4)) return;
+  const offsetPx = ((Math.max(0, Number(vl.loopOffsetSec) || 0) % seg) / seg) * stepPx;
+  ctx.save();
+  ctx.globalAlpha = 0.6;
+  ctx.fillStyle = color;
+  for (let x = r.x + stepPx - offsetPx; x < r.x + r.w - 1; x += stepPx) {
+    if (x > r.x + 1) ctx.fillRect(x, r.y + 3, 1, r.h - 6);
+  }
+  ctx.restore();
+}
+
 function drawTimelineVideoLayers(ctx, view) {
   const { cssW, layout, palette } = view;
   ctx.save();
@@ -972,6 +997,7 @@ function drawTimelineVideoLayers(ctx, view) {
     ctx.lineWidth = selected ? 1.5 : 1;
     roundRect(ctx, r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1, 4);
     ctx.stroke();
+    _drawVideoLayerLoopMarks(ctx, vl, r, view, selected ? palette.accentFg : palette.fg);
     // 端ハンドル: 選択中のみ左右に縦線 (テロップと同じ流儀)
     if (selected && r.w >= TIMELINE_HANDLE_PX * 2) {
       ctx.fillStyle = palette.accentFg;
@@ -989,7 +1015,9 @@ function drawTimelineVideoLayers(ctx, view) {
     ctx.clip();
     const tag = vl.layer === "above_bg" ? "BG" : "FG";
     const name = _manifestAssetName("videos", vl?.src);
-    const label = name ? `▶ ${tag} ${name}` : `▶ ${tag}`;
+    const speed = videoLayerSpeed(vl);
+    const mode = `${speed !== 1 ? ` ×${speed}` : ""}${vl.loop ? " ↻" : ""}`;
+    const label = name ? `▶ ${tag}${mode} ${name}` : `▶ ${tag}${mode}`;
     ctx.fillText(label, r.x + 6, r.y + r.h / 2 + 1);
     ctx.restore();
     _drawLinkedCutMarker(ctx, vl, r);
@@ -1406,7 +1434,14 @@ export async function ensureTimelineWaveform() {
   const src = lipBgm.src.startsWith("/") ? lipBgm.src : `/assets/${lipBgm.src}`;
   const trimStart = Math.max(0, Number(lipBgm.trimStartSec) || 0);
   const cur = state.timelineWaveform;
-  if (cur && cur.src === src && cur.trimStartSec === trimStart) return cur;
+  if (cur && cur.src === src && cur.trimStartSec === trimStart) {
+    // 同じ音源を使う別シーンへ移ったときは、解析し直さず置き場所だけ変える。
+    if (cur.sceneId !== scene.id) {
+      cur.sceneId = scene.id;
+      drawTimeline();
+    }
+    return cur;
+  }
   // 同じ音源を解析中なら待つ。別の音源に切り替わったら token を進めて古い解析を捨てる。
   if (state.timelineWaveformLoading && state.timelineWaveformLoadingKey === `${src}|${trimStart}`) return null;
   const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -1462,10 +1497,12 @@ export async function ensureTimelineWaveform() {
     }
     const result = {
       src,
+      sceneId: scene.id,
       trimStartSec: trimStart,
       msResolution,
       durationSec: audioBuf.duration,
       peaks,
+      displayGain: waveformDisplayGain(peaks, msResolution, trimStart),
     };
     state.timelineWaveform = result;
     return result;
@@ -2462,17 +2499,26 @@ export function setupTimelineCanvas() {
       //   - 最小 duration TIMELINE_MIN_VIDEO_LAYER_DURATION
       //   - trimStartSec + (nextStart - startStartSec) >= 0 (素材内の頭出しが負にならない)
       const startDelta = nextStart - drag.startStartSec; // 秒
-      const newTrimStart = drag.startTrimStartSec + startDelta;
-      if (newTrimStart < 0) {
+      const newTrimStart = drag.startTrimStartSec + startDelta * drag.speed;
+      if (newTrimStart < 0 && !vl.loop) {
         // trimStart=0 になるところまでで止める
-        const allowedDelta = -drag.startTrimStartSec;
+        const allowedDelta = -drag.startTrimStartSec / drag.speed;
         nextStart = drag.startStartSec + allowedDelta;
       }
       const maxStartSec = drag.startStartSec + drag.startDuration - TIMELINE_MIN_VIDEO_LAYER_DURATION;
       if (nextStart > maxStartSec) nextStart = maxStartSec;
       const finalDelta = nextStart - drag.startStartSec;
       vl.startFrame = Math.max(0, secToFrames(nextStart));
-      vl.trimStartSec = Math.max(0, drag.startTrimStartSec + finalDelta);
+      if (vl.loop) {
+        // 使用範囲はそのまま、右端と見えている絵の位置が動かないよう長さと頭出しを変える。
+        vl.loopDurationFrame = Math.max(1, secToFrames(drag.startStartSec + drag.startDuration) - vl.startFrame);
+        if (drag.segmentSec > 0) {
+          const offset = (drag.startLoopOffsetSec + finalDelta * drag.speed) % drag.segmentSec;
+          vl.loopOffsetSec = offset < 0 ? offset + drag.segmentSec : offset;
+        }
+      } else {
+        vl.trimStartSec = Math.max(0, drag.startTrimStartSec + finalDelta * drag.speed);
+      }
       if (!drag.dirty && Math.abs(dx) >= TIMELINE_DRAG_THRESHOLD) drag.dirty = true;
       drawTimeline();
     } else if (drag.type === "resizeVideoLayerEnd") {
@@ -2480,7 +2526,8 @@ export function setupTimelineCanvas() {
       const list = Array.isArray(scene?.videoLayers) ? scene.videoLayers : [];
       const vl = list.find((v) => v && v.id === drag.vlId);
       if (!vl) return;
-      // 右端ドラッグ: trimEndSec を動かす (startFrame / trimStartSec は固定)
+      // 右端ドラッグ: trimEndSec を動かす (startFrame / trimStartSec は固定)。
+      // ループ中は素材長で止めず、伸ばした長さまで繰り返す。
       let nextEnd = drag.startStartSec + drag.startDuration + dxSec;
       nextEnd = snapSec(nextEnd, { disabled: snapDisabled, excludeIds: dragExcludeIds });
       // 同一 layer 内 sibling との重なりは許容 (= 衝突回避 snap は撤去済み)。
@@ -2489,13 +2536,17 @@ export function setupTimelineCanvas() {
       if (nextEnd < minEnd) nextEnd = minEnd;
       const totalDuration = drag.videoDurationSec || 0;
       // 素材末尾 (= trimStart + totalDuration - trimStart) は startSec + (totalDuration - trimStart)
-      if (totalDuration > 0) {
-        const maxEnd = drag.startStartSec + Math.max(0, totalDuration - drag.startTrimStartSec);
+      if (totalDuration > 0 && !vl.loop) {
+        const maxEnd = drag.startStartSec + Math.max(0, totalDuration - drag.startTrimStartSec) / drag.speed;
         if (nextEnd > maxEnd) nextEnd = maxEnd;
       }
       const newDuration = nextEnd - drag.startStartSec;
-      const newTrimEnd = drag.startTrimStartSec + newDuration;
-      vl.trimEndSec = Math.max(drag.startTrimStartSec + 0.05, newTrimEnd);
+      if (vl.loop) {
+        vl.loopDurationFrame = Math.max(1, secToFrames(newDuration));
+      } else {
+        const newTrimEnd = drag.startTrimStartSec + newDuration * drag.speed;
+        vl.trimEndSec = Math.max(drag.startTrimStartSec + 0.05, newTrimEnd);
+      }
       if (!drag.dirty && Math.abs(dx) >= TIMELINE_DRAG_THRESHOLD) drag.dirty = true;
       drawTimeline();
     } else if (drag.type === "resizeCutEnd") {
@@ -2945,6 +2996,9 @@ export function setupTimelineCanvas() {
         startTrimStartSec,
         startDuration,
         videoDurationSec: totalDuration,
+        speed: videoLayerSpeed(vl),
+        segmentSec: videoLayerSegmentSec(vl, totalDuration),
+        startLoopOffsetSec: Math.max(0, Number(vl.loopOffsetSec) || 0),
         dirty: false,
       };
       if (hit.type === "vlEdge" && hit.edge === "start") {

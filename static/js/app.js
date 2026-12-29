@@ -174,6 +174,7 @@ import {
   bindDialog,
   commitSceneFromDialog,
   applySceneFieldsFromDialog,
+  onSceneVideoSrcChanged,
   addSceneVisualizerLayer,
   onSceneVisualizerPluginChanged,
   refreshSceneVisualizerLayerList,
@@ -1568,13 +1569,13 @@ function bindControls() {
     }
     applySceneFieldsFromDialog();
   });
+  elements.sceneVideoSrc?.addEventListener("change", onSceneVideoSrcChanged);
   for (const el of [
     elements.sceneTitle,
     elements.sceneBpm,
     elements.sceneTransitionType,
     elements.sceneTransitionDuration,
     elements.sceneTransitionWipeDir,
-    elements.sceneVideoSrc,
     elements.sceneVideoFit,
     elements.sceneVideoLoop,
     elements.sceneVideoSpeed,

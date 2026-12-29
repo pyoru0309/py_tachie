@@ -1,7 +1,7 @@
 // ===========================================================================
 // 動画レイヤー (scene.videoLayers[]) の編集・追加・複製・削除と編集パネル描画。
 // SE (sound-effect.js) と類似の構造を踏襲しているが:
-//   - startFrame + 派生 durationFrame (= (trimEnd - trimStart) * fps) の区間モデル
+//   - startFrame + 派生 durationFrame (trim 範囲・再生速度・ループから求める) の区間モデル
 //   - fit / scale / layer (above_bg / above_fg) の指定
 //   - 同一 layer 内の重なりは **許容** (= クロスフェード用途)。z 順は配列順。
 // ===========================================================================
@@ -24,7 +24,13 @@ import {
   videoLayerTrimStartSec,
   videoLayerTrimEndSec,
   videoLayerDurationSec,
+  videoLayerDurationFrame,
 } from "./scenario.js";
+import {
+  VIDEO_LAYER_SPEED_MIN,
+  VIDEO_LAYER_SPEED_MAX,
+  videoLayerSpeed,
+} from "./renderer/video-layer-time.js";
 import { showToast } from "./toast.js";
 import { recordHistory, beginCoalescedHistory } from "./history.js";
 import { renderTelopTrack } from "./timeline.js";
@@ -50,6 +56,9 @@ export function bindVideoLayer(injectedDeps) {
 // あり、source-time 駆動の編集経路では映像と音がズレる (= 物理的に音 sample が
 // 足りない)。VL の src が決まる経路で probe-gaps を走らせ、検出されたらユーザに
 // 再エンコードを促して `.fixed.mp4` (CFR + silence 埋め) に差し替える。
+//
+// ブラウザで再生できない形式 (QuickTime の PNG / ProRes 等) も同じ流れで H.264 に
+// 変換する。透過つき素材の扱いは app/video_compat.py。
 //
 // 入力: rel asset path (例 "projects/<id>/assets/videos/foo.mp4")
 // 出力: Promise<string | null>
@@ -89,7 +98,7 @@ export async function ensureFixedVideoSource(srcPath) {
   if (!probeData.needsFix) return srcPath;
 
   // 検査ダイアログ
-  const choice = await _showFixCheckDialog(srcPath, probeData.probe, probeData.availableEncoders);
+  const choice = await _showFixCheckDialog(srcPath, probeData);
   if (!choice) return null;
 
   // 進捗ダイアログ + SSE
@@ -101,7 +110,47 @@ export async function ensureFixedVideoSource(srcPath) {
   return fixedPath;
 }
 
-function _showFixCheckDialog(srcPath, probe, availableEncoders) {
+/**
+ * 再生できない形式の素材に出す「変換する」案内。onConverted には変換後の path が渡る。
+ */
+export function buildVideoConvertNotice(src, onConverted) {
+  const box = document.createElement("div");
+  box.className = "video-convert-notice";
+  const text = document.createElement("p");
+  text.className = "asset-warning";
+  text.textContent = "この動画の形式はブラウザで再生できないため、プレビューにも書き出しにも映りません。";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "再生できる形式に変換";
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const ensured = await ensureFixedVideoSource(src);
+      if (ensured && ensured !== src) onConverted(ensured);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  box.append(text, button);
+  return box;
+}
+
+const _GAP_DIALOG_TEXT = {
+  title: "動画素材の検査",
+  description: "この素材は録画時の frame drop により映像と音声がズレます。アプリ用に再エンコード（CFR + silence 埋め）してから取り込みます。",
+  infoLabel: "検出された gap",
+  output: "<name>.fixed.mp4",
+  confirm: "再エンコードして取り込む",
+};
+const _CODEC_DIALOG_TEXT = {
+  title: "動画素材の変換",
+  description: "この動画の形式はブラウザで再生できません。画質を保って H.264 に変換してから取り込みます。背景が透明な素材は透明のまま使えます。",
+  infoLabel: "形式",
+  output: "<name>.fixed.mp4（透明な素材は <name>.fixed.alpha.mp4）",
+  confirm: "変換して取り込む",
+};
+
+function _showFixCheckDialog(srcPath, { reason, stream, probe, availableEncoders }) {
   return new Promise((resolve) => {
     const dialog = elements.videoFixCheckDialog;
     if (!dialog) {
@@ -115,11 +164,25 @@ function _showFixCheckDialog(srcPath, probe, availableEncoders) {
     const sourceSec = Number(probe?.sourceDurationSec || 0);
     const totalGap = Number(probe?.totalGapSec || 0);
     const gapCount = (probe?.gaps || []).length;
-    if (elements.videoFixCheckDuration) {
+    const isCodec = reason === "codec";
+    const dialogText = isCodec ? _CODEC_DIALOG_TEXT : _GAP_DIALOG_TEXT;
+    elements.videoFixCheckTitle.textContent = dialogText.title;
+    elements.videoFixCheckDescription.textContent = dialogText.description;
+    elements.videoFixCheckGapLabel.textContent = dialogText.infoLabel;
+    elements.videoFixOutputName.textContent = dialogText.output;
+    elements.videoFixCheckConfirmLabel.textContent = dialogText.confirm;
+    // 形式の変換は画質重視に固定する。HW 用の設定は暗い階調や細かい点 (星空など) が
+    // 潰れるうえ、変換時間もほとんど変わらない。
+    elements.videoFixPresetGroup.hidden = isCodec;
+    if (isCodec) {
+      elements.videoFixCheckDuration.textContent = _fmtSec(stream?.durationSec);
+      elements.videoFixCheckGapInfo.textContent =
+        `${String(stream?.codec || "不明").toUpperCase()} / ${stream?.width || 0}×${stream?.height || 0}`;
+    } else if (elements.videoFixCheckDuration) {
       elements.videoFixCheckDuration.textContent =
         `名目 ${_fmtSec(sourceSec)} / 実音長 ${_fmtSec(audioSec)}`;
     }
-    if (elements.videoFixCheckGapInfo) {
+    if (!isCodec && elements.videoFixCheckGapInfo) {
       elements.videoFixCheckGapInfo.textContent =
         `${gapCount} 箇所 / 合計 ${totalGap.toFixed(2)} 秒`;
     }
@@ -159,6 +222,10 @@ function _showFixCheckDialog(srcPath, probe, availableEncoders) {
     const onConfirm = (event) => {
       event.preventDefault();
       let selected = "balanced";
+      if (isCodec) {
+        cleanup({ encoderKind: "quality", targetFps: null });
+        return;
+      }
       for (const r of radios) if (r.checked) { selected = r.value; break; }
       cleanup({ encoderKind: selected, targetFps: 60 });
     };
@@ -365,6 +432,10 @@ export function defaultVideoLayer() {
     fadeOutSec: 0.5,
     muted: false,
     volume: 1.0,
+    speed: 1.0,
+    loop: false,
+    loopDurationFrame: null,
+    loopOffsetSec: 0,
   };
 }
 
@@ -494,6 +565,7 @@ export async function duplicateSelectedVideoLayer() {
             width: Number(data.width) || 0,
             height: Number(data.height) || 0,
             hasAudio: !!data.hasAudio,
+            playable: data.playable !== false,
           });
         } catch (err) {
           console.warn("duplicate video layer (multi): duration fetch failed", err);
@@ -540,6 +612,7 @@ export async function duplicateSelectedVideoLayer() {
         width: Number(data.width) || 0,
         height: Number(data.height) || 0,
         hasAudio: !!data.hasAudio,
+        playable: data.playable !== false,
       });
     } catch (err) {
       console.warn("duplicate video layer: duration fetch failed", err);
@@ -601,7 +674,7 @@ export function deleteSelectedVideoLayer() {
 
 // /api/video-duration を引いて state.videoLayerDurations に memoize する。
 // 編集パネル展開時に未解決なら fetch、解決済みなら何もしない。
-async function _ensureVideoLayerMeta(src) {
+export async function ensureVideoLayerMeta(src) {
   if (!src) return null;
   if (state.videoLayerDurations.has(src)) return state.videoLayerDurations.get(src);
   if (state.videoLayerDurationFetching.has(src)) return null;
@@ -615,6 +688,7 @@ async function _ensureVideoLayerMeta(src) {
         width: Number(data.width) || 0,
         height: Number(data.height) || 0,
         hasAudio: !!data.hasAudio,
+        playable: data.playable !== false,
       };
       state.videoLayerDurations.set(src, meta);
       return meta;
@@ -702,12 +776,13 @@ export function renderVideoLayerEditor() {
     // 末尾までを使うデフォルトにする。
     cur.trimStartSec = 0;
     cur.trimEndSec = null;
+    cur.loopOffsetSec = 0;
     saveWithHistory();
     renderTelopTrack();
     // src 変更でテクスチャ / provider / audio が変わるので active scene を捨てる。
     invalidateRendererCachesForConfigChange();
     deps.renderPreview();
-    _ensureVideoLayerMeta(cur.src).then(refreshIfMeta);
+    ensureVideoLayerMeta(cur.src).then(refreshIfMeta);
   });
   srcLabel.append(srcSelect);
   panel.append(srcLabel);
@@ -720,7 +795,7 @@ export function renderVideoLayerEditor() {
   // duration を表示 + 未解決なら fetch
   const meta = state.videoLayerDurations.get(vl.src) || null;
   if (vl.src && !meta) {
-    _ensureVideoLayerMeta(vl.src).then(refreshIfMeta);
+    ensureVideoLayerMeta(vl.src).then(refreshIfMeta);
   }
   const metaP = document.createElement("p");
   metaP.className = "asset-hint";
@@ -732,6 +807,20 @@ export function renderVideoLayerEditor() {
     metaP.textContent = "動画アセットを選択してください。";
   }
   panel.append(metaP);
+  if (meta?.playable === false) {
+    panel.append(buildVideoConvertNotice(vl.src, (converted) => {
+      const cur = live();
+      if (!cur) return;
+      // 中身は同じ動画なので、開始位置やトリムはそのまま引き継ぐ。
+      cur.src = converted;
+      deps.scheduleScenarioSave();
+      recordHistory();
+      renderTelopTrack();
+      invalidateRendererCachesForConfigChange();
+      deps.renderPreview();
+      renderVideoLayerEditor();
+    }));
+  }
 
   // 開始時間
   const row1 = document.createElement("div");
@@ -810,7 +899,75 @@ export function renderVideoLayerEditor() {
   trimRow.append(trimEndLabel);
   panel.append(trimRow);
 
-  // 派生 duration の表示 (タイムライン上での長さ = trim 区間長)
+  // 再生速度 / ループ。長さが変わるので編集パネルごと描き直す。
+  const commitTiming = () => {
+    saveWithHistory();
+    renderTelopTrack();
+    deps.renderPreview();
+    renderVideoLayerEditor();
+  };
+  const playRow = document.createElement("div");
+  playRow.className = "inline-fields";
+  const speedLabel = document.createElement("label");
+  speedLabel.append(document.createTextNode("再生速度 (倍)"));
+  const speedInput = document.createElement("input");
+  speedInput.type = "number";
+  speedInput.min = String(VIDEO_LAYER_SPEED_MIN);
+  speedInput.max = String(VIDEO_LAYER_SPEED_MAX);
+  speedInput.step = "0.05";
+  speedInput.value = String(videoLayerSpeed(vl));
+  speedInput.addEventListener("change", () => {
+    const cur = live();
+    if (!cur) return;
+    cur.speed = videoLayerSpeed({ speed: speedInput.value });
+    commitTiming();
+  });
+  speedLabel.append(speedInput);
+  playRow.append(speedLabel);
+
+  if (vl.loop) {
+    const lengthLabel = document.createElement("label");
+    lengthLabel.append(document.createTextNode("繰り返す長さ"));
+    const lengthInput = document.createElement("input");
+    lengthInput.type = "text";
+    bindTimecodeInput(lengthInput, {
+      getFrames: () => {
+        const cur = live() || vl;
+        return videoLayerDurationFrame(cur, _videoDurationSecFor(cur));
+      },
+      setFrames: (frames) => {
+        const cur = live();
+        if (!cur) return;
+        cur.loopDurationFrame = Math.max(1, frames | 0);
+        commitTiming();
+      },
+    });
+    lengthLabel.append(lengthInput);
+    playRow.append(lengthLabel);
+  }
+  panel.append(playRow);
+
+  const loopLabel = document.createElement("label");
+  loopLabel.className = "checkbox-row";
+  const loopInput = document.createElement("input");
+  loopInput.type = "checkbox";
+  loopInput.checked = !!vl.loop;
+  loopInput.addEventListener("change", () => {
+    const cur = live();
+    if (!cur) return;
+    cur.loop = loopInput.checked;
+    commitTiming();
+  });
+  loopLabel.append(loopInput, document.createTextNode(" ループ再生"));
+  panel.append(loopLabel);
+  if (vl.loop) {
+    const loopHint = document.createElement("p");
+    loopHint.className = "asset-hint";
+    loopHint.textContent = "タイムラインで右端をドラッグすると、伸ばしたところまで繰り返します。";
+    panel.append(loopHint);
+  }
+
+  // 派生 duration の表示 (タイムライン上での長さ)
   const durHint = document.createElement("p");
   durHint.className = "asset-hint";
   const layerDur = videoLayerDurationSec(vl, _videoDurationSecFor(vl));

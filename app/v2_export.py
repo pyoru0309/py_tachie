@@ -51,6 +51,7 @@ from .export_video import (
     merge_contiguous_audio_video_layers,
     prepare_clean_pcm,
     source_to_stream_time,
+    video_layer_span_sec,
     video_metadata,
 )
 from .global_config import ffmpeg_executable, resolve_video_preset
@@ -1712,7 +1713,12 @@ def _build_project_mux_command(
             # 「フィルタ内 0 起算時間軸」 = 上の `-ss/-t` で切り出した実際の長さ
             # (= audio_t) なので、PTS gap でソース span と乖離する場合に備えて
             # 明示的に渡す。clean PCM / raw_src どちらの経路でも安全。
-            group["_audioFilterDurationSec"] = float(audio_t)
+            # ループ・速度変更があるときは、それを掛けたあとの長さ。
+            group["trimEndSec"] = trim_end_clamped
+            group["_audioFilterDurationSec"] = (
+                video_layer_span_sec(group, span_source) if group["loop"]
+                else float(audio_t) / group["speed"]
+            )
             vl_entries.append((input_count, group))
             input_count += 1
 

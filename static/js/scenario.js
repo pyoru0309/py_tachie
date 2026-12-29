@@ -6,6 +6,7 @@
 import { state } from "./state.js";
 import { PROJECT_FPS } from "./timecode.js";
 import { visualizerUsesBgm } from "./visualizer-layers.js";
+import { videoLayerSpanSec } from "./renderer/video-layer-time.js";
 
 // ユーザー通知。toast.js は elements.js (= DOM) を引くのでここでは直接 import
 // せず、app.js から注入する (このモジュールを DOM 無しでテストできるように)。
@@ -81,7 +82,7 @@ export function soundEffectDurationSec(se, assetDurationSec = 0) {
   return soundEffectDurationFrame(se, assetDurationSec) / PROJECT_FPS;
 }
 
-// 動画レイヤー: startFrame + 派生 durationFrame (= (trimEndSec - trimStartSec) * fps)。
+// 動画レイヤー: startFrame + 派生 durationFrame (trim 範囲・再生速度・ループから求める)。
 // trimEndSec が null の場合は呼び出し側で videoDurationSec を渡して解決する。
 export function videoLayerStartFrame(vl) {
   return Math.max(0, Math.round(Number(vl?.startFrame) || 0));
@@ -106,8 +107,14 @@ export function videoLayerTrimEndSec(vl, videoDurationSec) {
   return Math.min(fallback || rawTrimEnd, Math.max(trimStart, rawTrimEnd));
 }
 
-export function videoLayerDurationSec(vl, videoDurationSec) {
+// 素材の使用範囲を 1 回通したときの長さ (素材の秒。速度は掛けない)。
+export function videoLayerSegmentSec(vl, videoDurationSec) {
   return Math.max(0, videoLayerTrimEndSec(vl, videoDurationSec) - videoLayerTrimStartSec(vl));
+}
+
+// タイムライン上の長さ (秒)。
+export function videoLayerDurationSec(vl, videoDurationSec) {
+  return videoLayerSpanSec(vl, videoLayerSegmentSec(vl, videoDurationSec), PROJECT_FPS);
 }
 
 export function videoLayerDurationFrame(vl, videoDurationSec) {
@@ -693,9 +700,12 @@ export function toDiskScenario(scenario = state.scenario, options = {}) {
 export function timelineItemEndFrame(kind, item) {
   const start = Math.round(Number(item?.startFrame) || 0);
   if (kind === "videoLayers") {
+    if (item?.loop && Number(item.loopDurationFrame) > 0) {
+      return start + Math.round(Number(item.loopDurationFrame));
+    }
     if (item?.trimEndSec != null && Number.isFinite(Number(item.trimEndSec))) {
-      const span = Math.max(0, Number(item.trimEndSec) - videoLayerTrimStartSec(item));
-      return start + Math.round(span * PROJECT_FPS);
+      const seg = Math.max(0, Number(item.trimEndSec) - videoLayerTrimStartSec(item));
+      return start + Math.round(videoLayerSpanSec(item, seg, PROJECT_FPS) * PROJECT_FPS);
     }
     const dur = Number(state.videoLayerDurations?.get?.(item?.src)?.duration) || 0;
     return dur > 0 ? start + videoLayerDurationFrame(item, dur) : Infinity;
