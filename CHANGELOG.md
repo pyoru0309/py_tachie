@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-30
+
+動画素材まわりの機能追加と、プレビュー・トランジションの不具合の修正です。
+
 ### Added
 - **1 つの BGM に歌唱判定 MIDI を複数設定できるようにしました。** 歌と掛け声を別々の MIDI で作った曲でも、
   それぞれに担当キャラを割り当てて口パクできます（シーン設定の BGM →「MIDI をもう 1 つ追加」）。
@@ -729,7 +733,8 @@ WebGL → WebSocket → ffmpeg のまま、**ブラウザ内 WebCodecs で H.264
   - キャラクター素材: `maki_py`, `moca_py` (作者: pyoru0309 / 改変自由)
   - 背景・前景・装飾画像・音声: `assets/audio`, `backgrounds`, `foregrounds`, `overlays` (作者: pyoru0309 / 改変自由)
 
-[Unreleased]: https://github.com/pyoru0309/py_tachie/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/pyoru0309/py_tachie/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/pyoru0309/py_tachie/releases/tag/v0.9.2
 [0.9.1]: https://github.com/pyoru0309/py_tachie/releases/tag/v0.9.1
 [0.9.0]: https://github.com/pyoru0309/py_tachie/releases/tag/v0.9.0
 [0.5.1]: https://github.com/pyoru0309/py_tachie/releases/tag/v0.5.1
