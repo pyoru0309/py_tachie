@@ -14,11 +14,12 @@
 //
 // 向きは scene-builder の overlay と同一: PlaneGeometry(W,H) を main camera で描画。
 // vUv.y=0=画面上 / vUv.x=0=画面左。RT texel は v=0=画面下なので uv.y を反転して
-// サンプルする (overlay の uFlipY=1 と等価)。色空間も overlay と同じく RT.texture を
-// SRGB 扱い + #include <colorspace_fragment> で linear→sRGB 変換する。
+// サンプルする (overlay の uFlipY=1 と等価)。RT の中身は canvas と同じ sRGB の値なので
+// (scene-rt.js)、読むときに linear へ直し、#include <colorspace_fragment> で戻す。
 // =============================================================================
 import * as THREE from "three";
 import { getRenderer, renderScene, CANVAS_WIDTH, CANVAS_HEIGHT } from "./core.js";
+import { SAMPLE_ENCODED_GLSL, createSceneRenderTarget } from "./scene-rt.js";
 
 const COMPOSITE_VERT = /* glsl */ `
   varying vec2 vUv;
@@ -38,6 +39,7 @@ const COMPOSITE_FRAG = /* glsl */ `
   uniform float uWipeInvert; // 0: coord<p で reveal / 1: coord>1-p で reveal
   uniform vec3 uColor;
   varying vec2 vUv;
+  ${SAMPLE_ENCODED_GLSL}
   void main() {
     float p = uProgress;
     // RT は v=0=画面下 → 上下反転してサンプル (overlay uFlipY=1 と同じ)。
@@ -47,16 +49,16 @@ const COMPOSITE_FRAG = /* glsl */ `
       // ワイプ: B が A の上を coord 方向にリビールしていく。
       float coord = (uWipeAxis < 0.5) ? vUv.x : vUv.y;
       bool revealed = (uWipeInvert < 0.5) ? (coord < p) : (coord > 1.0 - p);
-      outc = revealed ? vec4(texture2D(uTexB, uv).rgb, 1.0)
-                      : vec4(texture2D(uTexA, uv).rgb, 1.0);
+      outc = revealed ? vec4(sampleEncoded(uTexB, uv).rgb, 1.0)
+                      : vec4(sampleEncoded(uTexA, uv).rgb, 1.0);
     } else if (uMode == 3 || uMode == 4) {
       // ホワイト/ブラック: 前半 A→単色、後半 単色→B の 2 段階。
       if (p < 0.5) {
         float k = p / 0.5;
-        outc = vec4(mix(texture2D(uTexA, uv).rgb, uColor, k), 1.0);
+        outc = vec4(mix(sampleEncoded(uTexA, uv).rgb, uColor, k), 1.0);
       } else {
         float k = (p - 0.5) / 0.5;
-        outc = vec4(mix(uColor, texture2D(uTexB, uv).rgb, k), 1.0);
+        outc = vec4(mix(uColor, sampleEncoded(uTexB, uv).rgb, k), 1.0);
       }
     } else {
       // クロスフェード / クロスズーム: 両カットをクロスディゾルブ。
@@ -68,8 +70,8 @@ const COMPOSITE_FRAG = /* glsl */ `
         uvA = (uv - 0.5) / zA + 0.5;
         uvB = (uv - 0.5) / zB + 0.5;
       }
-      vec3 a = texture2D(uTexA, uvA).rgb;
-      vec3 b = texture2D(uTexB, uvB).rgb;
+      vec3 a = sampleEncoded(uTexA, uvA).rgb;
+      vec3 b = sampleEncoded(uTexB, uvB).rgb;
       outc = vec4(mix(a, b, p), 1.0);
     }
     gl_FragColor = outc;
@@ -86,21 +88,11 @@ let _camera = null;
 let _mesh = null;
 let _mat = null;
 
-function _makeRT(w, h) {
-  const rt = new THREE.WebGLRenderTarget(w, h, {
-    minFilter: THREE.LinearFilter,
-    magFilter: THREE.LinearFilter,
-    format: THREE.RGBAFormat,
-  });
-  rt.texture.colorSpace = THREE.SRGBColorSpace;
-  return rt;
-}
-
 function _ensure() {
   const w = CANVAS_WIDTH;
   const h = CANVAS_HEIGHT;
-  if (!_rtA) _rtA = _makeRT(w, h);
-  if (!_rtB) _rtB = _makeRT(w, h);
+  if (!_rtA) _rtA = createSceneRenderTarget(w, h);
+  if (!_rtB) _rtB = createSceneRenderTarget(w, h);
   if (!_scene) {
     _mat = new THREE.ShaderMaterial({
       uniforms: {

@@ -13,6 +13,7 @@ import * as THREE from "three";
 import { initRenderer, renderScene, isRendererReady, getRenderer, getCamera, isPreserveDrawingBuffer, CANVAS_WIDTH, CANVAS_HEIGHT } from "./core.js";
 import { buildScene } from "./scene-builder.js";
 import { renderTransitionComposite } from "./transition-composite.js";
+import { createSceneRenderTarget } from "./scene-rt.js";
 import { clearIdleTextures, warmTextures } from "./texture-cache.js";
 
 export { initRenderer, isRendererReady, CANVAS_WIDTH, CANVAS_HEIGHT };
@@ -122,12 +123,7 @@ export function captureActiveSceneToTexture(width, height) {
   const h = Math.max(1, Math.round(height || CANVAS_HEIGHT));
   if (!_exportCaptureRT || _exportCaptureRT.width !== w || _exportCaptureRT.height !== h) {
     if (_exportCaptureRT) _exportCaptureRT.dispose();
-    _exportCaptureRT = new THREE.WebGLRenderTarget(w, h, {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-    });
-    _exportCaptureRT.texture.colorSpace = THREE.SRGBColorSpace;
+    _exportCaptureRT = createSceneRenderTarget(w, h);
   }
   const tmesh = activeSceneInstance.meshes && activeSceneInstance.meshes.transition;
   const wasVisible = tmesh ? tmesh.visible : false;
@@ -173,12 +169,7 @@ export function captureInstanceFrameToTexture(inst, state) {
   const w = CANVAS_WIDTH;
   const h = CANVAS_HEIGHT;
   if (!_frameCaptureRT) {
-    _frameCaptureRT = new THREE.WebGLRenderTarget(w, h, {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-    });
-    _frameCaptureRT.texture.colorSpace = THREE.SRGBColorSpace;
+    _frameCaptureRT = createSceneRenderTarget(w, h);
   }
   try {
     if (typeof inst.update === "function") inst.update(state || {});

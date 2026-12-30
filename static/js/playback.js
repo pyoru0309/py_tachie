@@ -3142,17 +3142,22 @@ function _computeCutSceneState(ctx, cutLocalSec, { mouthVolume = null } = {}) {
 
 // A-side 用: 次カット B の先頭フレームを裏で焼いてテクスチャに保持する。
 // B はサーバ disk キャッシュ済みの bundle から transient build → frame0 を RT 焼き →
-// dispose (RT には焼き済みなので texture は生きる)。video provider は省略 (frame0 の
-// 視覚近似で十分・窓は ~0.25s)。失敗時は A-side を諦めて通常描画にフォールバック。
+// dispose (RT には焼き済みなので texture は生きる)。背景動画・動画レイヤーも焼く。省くと、
+// 動画を背景にしたカットでは前半で背景が暗く沈み、境界で戻って明滅して見える。失敗時は A-side を諦めて通常描画にフォールバック。
 async function _prepareASideToTex(nextCut, v2) {
   _aSideExpectedCutId = nextCut.id;
   _aSideToTex = null;
   _aSideForCutId = null;
   let inst = null;
+  let videos = null;
   try {
     const layerData = await fetchSceneBundleV2(nextCut);
     if (_aSideExpectedCutId !== nextCut.id || !state.isPlaying) return;
-    inst = await v2.buildSceneFromLayerData(layerData, null, null, state.videoLayerDurations, "");
+    layerData.videoLayers = _computeVideoLayerWindow(state.scenario, nextCut, 0).windowedLayers;
+    videos = await _openFirstFrameVideos(nextCut, layerData);
+    layerData.hasVideoTrack = !!videos.track;
+    if (_aSideExpectedCutId !== nextCut.id || !state.isPlaying) return;
+    inst = await v2.buildSceneFromLayerData(layerData, videos.track, videos.layersById, state.videoLayerDurations, "");
     if (!inst) return;
     if (_aSideExpectedCutId !== nextCut.id || !state.isPlaying) { try { inst.dispose?.(); } catch (_) {} return; }
     const frame0 = _computeCutSceneState(_buildCutRenderContext(nextCut, layerData), 0, { mouthVolume: null });
@@ -3164,7 +3169,58 @@ async function _prepareASideToTex(nextCut, v2) {
     _aSideForCutId = null;
   } finally {
     if (inst) { try { inst.dispose?.(); } catch (_) {} }
+    for (const p of [videos?.track, ...(videos?.layersById.values() || [])]) {
+      if (!p) continue;
+      const el = p.videoElement;
+      p.dispose();
+      _disposeVideoLayerEl(el);
+    }
   }
+}
+
+// カットの先頭フレームに映る背景動画・動画レイヤーを、そのコマで止めて開く。再生中の
+// <video> は別の位置を映しているので使い回さず、専用に作って焼いたら捨てる。
+async function _openFirstFrameVideos(cut, layerData) {
+  const out = { track: null, layersById: new Map() };
+  const { VideoTextureProvider } = await import("/static/js/renderer/video-provider.js");
+  const open = async (src, targetSec) => {
+    const el = document.createElement("video");
+    el.muted = true;
+    el.playsInline = true;
+    el.preload = "auto";
+    el.crossOrigin = "anonymous";
+    el.src = src.startsWith("/") ? src : `/assets/${src}`;
+    _ensureVideoLayerElContainer().appendChild(el);
+    await _prepareVideoLayerElForStill(el, targetSec);
+    // 間に合わなければ黒い板になるので、その動画は省く。
+    if (el.readyState >= 2 && !el.seeking) return new VideoTextureProvider(el);
+    _disposeVideoLayerEl(el);
+    return null;
+  };
+  const jobs = [];
+  const track = layerData.videoTrack;
+  if (track?.src) {
+    jobs.push((async () => {
+      await _fetchVideoLayerDuration(track.src);
+      const dur = state.videoLayerDurations.get(track.src)?.duration || 0;
+      out.track = await open(track.src, mapSceneSecToVideoSec(track, _videoTrackSec(cut, cutStartSec(cut)), dur));
+    })());
+  }
+  const sceneSec = Number(layerData.cutStartSec) || 0;
+  for (const layer of layerData.videoLayers || []) {
+    if (!layer?.id || !layer?.src) continue;
+    jobs.push((async () => {
+      await _fetchVideoLayerDuration(layer.src);
+      const dur = state.videoLayerDurations.get(layer.src)?.duration || 0;
+      const at = mapVideoLayerSec(layer, sceneSec, PROJECT_FPS, dur);
+      if (dur <= 0 || at.state !== "active") return;
+      const provider = await open(layer.src, at.videoSec);
+      if (provider) out.layersById.set(layer.id, provider);
+    })());
+  }
+  // 1 本の失敗で他の動画まで捨てない (開いた分は呼び出し側が必ず閉じる)。
+  await Promise.allSettled(jobs);
+  return out;
 }
 
 // B-side で生かしておいた前カット A を破棄する。

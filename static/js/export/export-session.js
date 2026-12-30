@@ -539,11 +539,16 @@ function _computeExportSceneState(rd, f, { withLipSync = true } = {}) {
 
 // A-side 用: 次カットの先頭フレームを焼いてテクスチャを返す。失敗時は null。
 // build → frame0 capture → dispose (RT に焼き済みなので texture は生きる)。
-async function _prepareExportASideTex(nextCut, projectId, fps, nextSceneItems = null) {
+// 背景動画・動画レイヤーも焼く。省くと、動画を背景にしたカットではトランジションの
+// 前半で背景が暗く沈み、境界を越えた瞬間に戻って明滅して見える。
+async function _prepareExportASideTex(nextCut, projectId, fps, nextSceneItems = null, { includeVideo = true, demuxCache = null, onLog = () => {} } = {}) {
   let inst = null;
+  let videos = null;
   try {
     const layerData = await fetchSceneBundle(nextCut, projectId, nextSceneItems);
-    inst = await buildSceneFromLayerData(layerData, null, null, null);
+    videos = await _openFirstFrameVideos(layerData, fps, includeVideo, demuxCache, onLog);
+    layerData.hasVideoTrack = !!videos.track;
+    inst = await buildSceneFromLayerData(layerData, videos.track, videos.layersById, videos.durations);
     if (!inst) return null;
     const rd0 = _buildExportRenderData(layerData, fps, Number(layerData.cutStartSec) || 0, Math.max(1, Number(nextCut.durationFrame) || 0), null);
     const frame0 = _computeExportSceneState(rd0, 0, { withLipSync: false });
@@ -553,7 +558,49 @@ async function _prepareExportASideTex(nextCut, projectId, fps, nextSceneItems = 
     return null;
   } finally {
     if (inst) { try { inst.dispose?.(); } catch (_) {} }
+    for (const p of [videos?.track, ...(videos?.layersById.values() || [])]) {
+      try { p?.dispose(); } catch (_) {}
+    }
   }
+}
+
+// カットの先頭フレームに映る背景動画・動画レイヤーを開き、そのコマを出した状態で返す。
+// 失敗した動画は省く (その動画が無い絵になるだけで、書き出しは続ける)。
+async function _openFirstFrameVideos(layerData, fps, includeVideo, demuxCache, onLog) {
+  const out = { track: null, layersById: new Map(), durations: new Map() };
+  const track = includeVideo && layerData.videoTrack?.src ? layerData.videoTrack : null;
+  const layers = includeVideo ? (layerData.videoLayers || []).filter((vl) => vl?.id && vl?.src) : [];
+  if (!track && layers.length === 0) return out;
+  const { WebCodecsVideoProvider } = await import("/static/js/renderer/video-provider.js");
+  const { mapVideoLayerSec } = await import("/static/js/renderer/video-layer-time.js");
+  const sceneSec = Number(layerData.cutStartSec) || 0;
+  const open = async (info, options) => {
+    const p = new WebCodecsVideoProvider({ ...options, demuxCache });
+    try {
+      await p.init(info);
+      await p.updateForFrame({ sceneFrameIdx: 0, sceneSec, fps });
+      return p;
+    } catch (err) {
+      onLog(`トランジション用の動画を開けません (${info.src}): ${err?.message || err}`, "warn");
+      try { p.dispose(); } catch (_) {}
+      return null;
+    }
+  };
+  await Promise.all([...new Set(layers.map((vl) => vl.src))].map(async (src) => {
+    try {
+      const res = await fetch(`/api/video-duration?path=${encodeURIComponent(src)}`);
+      if (res.ok) out.durations.set(src, await res.json());
+    } catch (_) { /* 長さ不明の動画は下で省かれる */ }
+  }));
+  if (track) out.track = await open(track, {});
+  for (const vl of layers) {
+    const dur = Number(out.durations.get(vl.src)?.duration) || 0;
+    const mapFn = (sec) => mapVideoLayerSec(vl, sec, fps, dur);
+    if (dur <= 0 || mapFn(sceneSec).state !== "active") continue;
+    const p = await open(vl, { mapFn });
+    if (p) out.layersById.set(vl.id, p);
+  }
+  return out;
 }
 
 // per-cut の render data をまとめる (state 計算 + partner 延長で共有)。
@@ -754,6 +801,7 @@ async function renderCutFrames({
   // 書き出しシナリオ上のこのカット / 次カットのシーンのアイテム (fetchSceneBundle 参照)。
   sceneItems = null,
   nextSceneItems = null,
+  demuxCache = null,            // 同じ動画を何度も読み直さないための共有 (シーン単位)
 }) {
   // ★ カット境界コスト計測 (律速診断): fetchSceneBundle (HTTP + サーバ bundle 焼き) と
   //   buildSceneFromLayerData (キャラ PNG decode + GPU texture upload + scene 構築) を
@@ -978,7 +1026,9 @@ async function renderCutFrames({
   let aSideTex = null;
   let aSideStartFrame = total;
   if (!transparent && nextCut && trNextType !== "none" && trNextDurFrames > 0) {
-    aSideTex = await _prepareExportASideTex(nextCut, projectId, fps, nextSceneItems);
+    aSideTex = await _prepareExportASideTex(nextCut, projectId, fps, nextSceneItems, {
+      includeVideo: includeVideoTrack, demuxCache, onLog,
+    });
     aSideStartFrame = total - Math.floor(trNextDurFrames / 2);
   }
   // 先頭カット (前カット無しの単段フェードイン) は overlay 経路を使う。straddle が
@@ -1469,15 +1519,15 @@ export async function runProjectExportSession({
     // (videoTrack の挙動と揃える)。
     const videoLayerProvidersById = new Map();
     const videoLayerDurations = new Map();
+    // demux 結果共有: 同一 src を持つ複数 VL (= 分割で生まれた続きレイヤー等) と、
+    // トランジション用の先頭コマで、fetch + mp4box demux + sample sort を 1 回で済ませる。
+    const demuxCache = new Map();
     const sceneVideoLayers = Array.isArray(scenarioScene.videoLayers)
       ? scenarioScene.videoLayers
       : [];
     if (!transparent && includeVideoTrack && sceneVideoLayers.length > 0) {
       const { WebCodecsVideoProvider } = await import("/static/js/renderer/video-provider.js");
       const { mapVideoLayerSec } = await import("/static/js/renderer/video-layer-time.js");
-      // demux 結果共有: 同一 src を持つ複数 VL (= 分割で生まれた続きレイヤー等) で
-      // fetch + mp4box demux + sample sort を 1 回で済ませる。
-      const demuxCache = new Map();
 
       // 1) duration metadata を /api/video-duration から並列取得
       const metaPromises = sceneVideoLayers.map(async (vl) => {
@@ -1646,6 +1696,7 @@ export async function runProjectExportSession({
         projectId,
         sceneItems: sceneItemsOf(scenarioScene),
         nextSceneItems,
+        demuxCache,
       });
       sceneFrameIdx += planCut.durationFrame;
       // 前シーンから持ち越した provider は、シーンまたぎ straddle を消費した

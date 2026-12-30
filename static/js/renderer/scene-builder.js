@@ -93,6 +93,7 @@ import {
 } from "./telop.js";
 import { mapVideoLayerSec } from "./video-layer-time.js";
 import { computeVideoFit } from "./effects/video-fit.js";
+import { SAMPLE_ENCODED_GLSL, isEncodedTexture } from "./scene-rt.js";
 import { applyPackedAlpha, isPackedAlphaSrc } from "./effects/packed-alpha.js";
 import { MOUTH_VOWEL_KEYS, resolveMouthTexture } from "/static/js/lipsync.js";
 import { ensureVerticalGlyphsForTelops } from "./text-vertical.js";
@@ -233,7 +234,12 @@ const TRANSITION_FRAG = /* glsl */ `
   uniform float uWipeInvert;  // 0: coord<p で reveal / 1: coord>1-p で reveal
   uniform float uFlipY;       // from テクスチャの上下反転 (0/1)
   uniform vec3 uColor;
+  uniform float uFromEncoded; // from が sRGB の値のまま (RT) か / GL が linear に直す (canvas) か
   varying vec2 vUv;
+  ${SAMPLE_ENCODED_GLSL}
+  vec4 sampleFrom(vec2 uv) {
+    return uFromEncoded > 0.5 ? sampleEncoded(uFromTex, uv) : texture2D(uFromTex, uv);
+  }
   void main() {
     float p = uProgress;
     vec2 uv = vUv;
@@ -243,7 +249,7 @@ const TRANSITION_FRAG = /* glsl */ `
       float coord = (uWipeAxis < 0.5) ? vUv.x : vUv.y;
       bool revealed = (uWipeInvert < 0.5) ? (coord < p) : (coord > 1.0 - p);
       if (revealed) discard;
-      outc = (uHasFrom > 0.5) ? vec4(texture2D(uFromTex, uv).rgb, 1.0) : vec4(uColor, 1.0);
+      outc = (uHasFrom > 0.5) ? vec4(sampleFrom(uv).rgb, 1.0) : vec4(uColor, 1.0);
     } else if (uMode == 3 || uMode == 4) {
       // ホワイト/ブラック: 前カットがある場合は 2 段階。
       //   前半 (p<0.5): 前カット A → 単色 (A を色へフェード, B を完全に覆う)
@@ -251,7 +257,7 @@ const TRANSITION_FRAG = /* glsl */ `
       if (uHasFrom > 0.5) {
         if (p < 0.5) {
           float k = p / 0.5;
-          vec3 a = texture2D(uFromTex, uv).rgb;
+          vec3 a = sampleFrom(uv).rgb;
           outc = vec4(mix(a, uColor, k), 1.0);
         } else {
           float k = (p - 0.5) / 0.5;
@@ -264,7 +270,7 @@ const TRANSITION_FRAG = /* glsl */ `
     } else {
       vec2 suv = uv;
       if (uMode == 2) { float zoom = 1.0 + (1.0 - p) * 0.3; suv = (uv - 0.5) / zoom + 0.5; }
-      if (uHasFrom > 0.5) { vec4 c = texture2D(uFromTex, suv); outc = vec4(c.rgb, c.a * (1.0 - p)); }
+      if (uHasFrom > 0.5) { vec4 c = sampleFrom(suv); outc = vec4(c.rgb, c.a * (1.0 - p)); }
       else outc = vec4(uColor, 1.0 - p);
     }
     gl_FragColor = outc;
@@ -272,11 +278,12 @@ const TRANSITION_FRAG = /* glsl */ `
   }
 `;
 
-function createTransitionMaterial() {
+export function createTransitionMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
       uFromTex: { value: null },
       uHasFrom: { value: 0 },
+      uFromEncoded: { value: 0 },
       uProgress: { value: 0 },
       uMode: { value: 0 },
       uWipeAxis: { value: 0 },
@@ -293,6 +300,12 @@ function createTransitionMaterial() {
     side: THREE.DoubleSide,
     forceSinglePass: true,
   });
+}
+
+export function setTransitionFromTexture(uniforms, texture) {
+  uniforms.uFromTex.value = texture || null;
+  uniforms.uHasFrom.value = texture ? 1 : 0;
+  uniforms.uFromEncoded.value = isEncodedTexture(texture) ? 1 : 0;
 }
 
 function makePlane(width, height, texture, renderOrder, x, y) {
@@ -2271,8 +2284,7 @@ export async function buildScene(
     const u = mesh.material.uniforms;
     u.uMode.value = _TRANSITION_MODE[type];
     u.uProgress.value = p;
-    u.uFromTex.value = transitionFromTex || null;
-    u.uHasFrom.value = transitionFromTex ? 1 : 0;
+    setTransitionFromTexture(u, transitionFromTex);
     // whiteout は白、その他 (黒フェード / wipe / zoom の from 無し fallback) は黒。
     u.uColor.value.setHex(type === "whiteout" ? 0xffffff : 0x000000);
     // crosszoom: 前カット(overlay)はシェーダで拡大フェード、現カット(下のシーン)は
