@@ -19,7 +19,7 @@ from .timecode import (
     PROJECT_FPS,
     normalize_character_animation_fps,
 )
-from .utils import ProjectContext, current_project, relative_to_root, write_project_file
+from .utils import ProjectContext, current_project, relative_to_root, write_json_atomic, write_project_file
 
 
 def default_config() -> dict[str, Any]:
@@ -482,12 +482,10 @@ def ensure_config(ctx: ProjectContext | None = None) -> dict[str, Any]:
         if json.dumps(config.get("fonts", []), ensure_ascii=False, sort_keys=True) != before_fonts:
             changed = True
         if changed:
-            with ctx.config_path.open("w", encoding="utf-8") as handle:
-                json.dump(config, handle, ensure_ascii=False, indent=2)
+            write_json_atomic(ctx.config_path, config)
         return config
     config = merge_auto_fonts(defaults, ctx)
-    with ctx.config_path.open("w", encoding="utf-8") as handle:
-        json.dump(config, handle, ensure_ascii=False, indent=2)
+    write_json_atomic(ctx.config_path, config)
     return config
 
 
@@ -668,7 +666,6 @@ def save_config_payload(payload: dict[str, Any], ctx: ProjectContext | None = No
 
     config = merge_auto_fonts(config, ctx)
     ctx.config_path.parent.mkdir(parents=True, exist_ok=True)
-    with ctx.config_path.open("w", encoding="utf-8") as handle:
-        json.dump(config, handle, ensure_ascii=False, indent=2)
+    write_json_atomic(ctx.config_path, config)
     write_project_file(ctx)
     return config

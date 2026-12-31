@@ -411,8 +411,9 @@ function sceneItemsOf(scenarioScene) {
   };
 }
 
-async function fetchExportPlan() {
-  const res = await fetch("/api/v2/export/plan");
+async function fetchExportPlan(projectId = "") {
+  const query = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
+  const res = await fetch(`/api/v2/export/plan${query}`);
   if (!res.ok) throw new Error(`plan ${res.status}`);
   return await res.json();
 }
@@ -1416,7 +1417,7 @@ export async function runProjectExportSession({
 
   // plan API: シーン total / sceneBackground / cuts のメタを取得
   onLog("fetching /api/v2/export/plan ...");
-  const plan = await fetchExportPlan();
+  const plan = await fetchExportPlan(projectId);
   onLog(`plan: scenes=${plan.scenes.length} grandTotalFrames=${plan.grandTotalFrames}`);
   if (plan.fps !== fps) {
     onLog(`WARN: plan fps=${plan.fps} != export fps=${fps}。当面は同値前提。`, "warn");

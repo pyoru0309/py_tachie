@@ -16,7 +16,8 @@ nav = [
     "tutorials/singing-lipsync.md",
     "tutorials/character-deform.md",
     "tutorials/head-rig.md",
-    "tutorials/export-video.md"
+    "tutorials/export-video.md",
+    "tutorials/bundle-video.md"
   ]},
   {"リファレンス" = [
     "reference/editor.md",

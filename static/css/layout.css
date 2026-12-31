@@ -719,6 +719,11 @@
   font-size: 22px;
 }
 
+/* 右のボタンが多いときは、見出しを縮めず、ボタン側を次の行へ送る */
+.dashboard-header > :first-child {
+  flex: none;
+}
+
 .dashboard-actions {
   flex-wrap: wrap;
   justify-content: flex-end;

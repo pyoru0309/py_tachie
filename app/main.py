@@ -57,6 +57,7 @@ from .paths import (
     STATIC_DIR,
     UI_STATE_PATH,
 )
+from . import bundles as bundles_mod
 from .effect_presets import load_effect_presets, save_effect_presets
 from .global_config import (
     all_video_presets,
@@ -105,6 +106,7 @@ from .utils import (
     fallback_project_id,
     slugify_project_id,
     unique_project_id,
+    write_json_atomic,
     write_project_file,
 )
 from .config import (
@@ -275,6 +277,7 @@ app.include_router(_v2_export_bench_router)
 from .v2_export import router as _v2_export_router  # noqa: E402
 
 app.include_router(_v2_export_router)
+app.include_router(bundles_mod.router)
 
 # ビジュアライザ開発支援 (/dev/visualizers/)。本体 UI と独立。詳細は app/dev_tools.py。
 from .dev_tools import router as _dev_tools_router  # noqa: E402
@@ -850,6 +853,7 @@ def update_project(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             invalidate_project_scan_cache()
             if active_project_id() == ctx.id:
                 set_active_project(new_id)
+            bundles_mod.replace_project_id(ctx.id, new_id)
             ctx = project_context(new_id)
 
     project = write_project_file(ctx, {"title": title, "id": new_id})
@@ -1191,6 +1195,7 @@ def move_project(project_id: str, payload: dict[str, Any] | None = None) -> dict
     write_project_file(new_ctx, {"id": new_id}, bump_updated_at=False)
     if was_active:
         set_active_project(new_id)
+    bundles_mod.replace_project_id(ctx.id, new_id)
     result = {
         "id": new_id,
         "previousId": ctx.id,
@@ -2702,8 +2707,7 @@ def _save_scenario_to_ctx(ctx, payload: dict[str, Any]) -> dict[str, Any]:
             raw_input[key] = payload[key]
     scenario = normalize_scenario(raw_input, ensure_manifest(ctx))
     ctx.scenario_path.parent.mkdir(parents=True, exist_ok=True)
-    with ctx.scenario_path.open("w", encoding="utf-8") as handle:
-        json.dump(scenario, handle, ensure_ascii=False, indent=2)
+    write_json_atomic(ctx.scenario_path, scenario)
     write_project_file(ctx)
     return scenario
 
@@ -5242,6 +5246,18 @@ def v2_export_bench_page() -> HTMLResponse:
 def v2_export_page() -> HTMLResponse:
     """WebGL export 本実装ページ (Step 0)。本体 UI とは独立。"""
     return _render_html_with_importmap(STATIC_DIR / "v2-export.html")
+
+
+@app.get("/bundle")
+def bundle_page() -> HTMLResponse:
+    """まとめ動画: 複数プロジェクトを並べて 1 本に書き出す独立ページ。"""
+    return _render_html_with_importmap(STATIC_DIR / "bundle.html")
+
+
+@app.get("/bundle-part")
+def bundle_part_page() -> HTMLResponse:
+    """まとめ動画が 1 プロジェクトを描くための iframe。描き終えたら捨てる。"""
+    return _render_html_with_importmap(STATIC_DIR / "bundle-part.html")
 
 
 @app.get("/title-editor")

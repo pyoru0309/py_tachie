@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>まとめ動画 描画</title>
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=LINE+Seed+JP:wght@400;700;800&family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/css/tokens.css?v=20260505-v2-export" />
+    <link rel="stylesheet" href="/static/css/base.css?v=20260505-v2-export" />
+    <link rel="stylesheet" href="/static/css/components.css?v=20260505-v2-export" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/",
+          "mp4box": "https://cdn.jsdelivr.net/npm/mp4box@0.5.2/+esm"
+        }
+      }
+    </script>
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("splite_anime_theme");
+          var dark = stored
+            ? stored === "dark"
+            : window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+          document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        } catch (_) {
+          document.documentElement.setAttribute("data-theme", "light");
+        }
+      })();
+    </script>
+  </head>
+  <!-- まとめ動画が 1 プロジェクトを描くための iframe。書体・画像・GPU の
+       キャッシュを次のプロジェクトへ持ち越さないため、描き終えたら丸ごと捨てる。
+       <head> の Web フォントは編集画面 (index.html) と同じにしておくこと。 -->
+  <body style="background: #000; overflow: hidden">
+    <canvas id="partCanvas" width="1920" height="1080" style="display: block; width: 100vw; height: 100vh"></canvas>
+    <script type="module" src="/static/js/bundle/part-renderer.js"></script>
+  </body>
+</html>

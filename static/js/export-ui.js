@@ -7,61 +7,15 @@
 import { state } from "./state.js";
 import { elements } from "./elements.js";
 import { showToast } from "./toast.js";
+import {
+  ENCODER_PROFILE,
+  V2_SUPPORTED_PRESET_CODECS,
+  pickDefaultHwEngine,
+  presetEncoderInfo,
+  readPresetVideoArg,
+} from "./export/export-config.js";
 
-// ---- v2 GL pipeline 経路で扱える preset の whitelist ----------------------
-// v1 BUILTIN_VIDEO_PRESETS の videoCodec を v2 _build_ffmpeg_cmd_from_preset で
-// 受けるためには、ffmpeg 側でその codec が利用可能 + GL 出力 (RGBA pipe) と
-// 整合する必要がある。下記コーデックは preset 経由でそのまま使える。
-// (FFV1 は preset から削除済。)
-export const V2_SUPPORTED_PRESET_CODECS = new Set([
-  "libx264",
-  "libx265",
-  "prores_ks",
-  "png",
-]);
-
-export const ENCODER_PROFILE = {
-  libx264: { crf: true, preset: true, maxrate: true, defaultCrf: 20 },
-  libx265: { crf: true, preset: true, maxrate: true, defaultCrf: 22 },
-};
-
-export function presetEncoderInfo(preset) {
-  const codec = String(preset?.videoCodec || "");
-  return ENCODER_PROFILE[codec] || { crf: false, preset: false, maxrate: false };
-}
-
-export function readPresetVideoArg(preset, key) {
-  const list = Array.isArray(preset?.videoArgs) ? preset.videoArgs : [];
-  for (let i = 0; i < list.length - 1; i += 1) {
-    if (list[i] === key) return String(list[i + 1] ?? "");
-  }
-  return "";
-}
-
-// preset.alternateEncoders から「デフォルト推奨 HW」を 1 つ選ぶ。
-// 環境別の優先順 (NVIDIA / Apple / Intel / Linux) で available なものを採択。
-// 全て unavailable なら "" (= ソフトウェアを既定) を返す。
-const _HW_PREFER_ORDER = [
-  "h264_nvenc", "h264_videotoolbox", "h264_qsv", "h264_vaapi",
-  "hevc_nvenc", "hevc_videotoolbox",
-];
-function _pickDefaultHwEngine(alternates) {
-  if (!Array.isArray(alternates)) return "";
-  const availableById = new Map();
-  for (const alt of alternates) {
-    if (alt && alt.available !== false) {
-      availableById.set(String(alt.id || ""), true);
-    }
-  }
-  for (const id of _HW_PREFER_ORDER) {
-    if (availableById.has(id)) return id;
-  }
-  // 優先順表に無い (= 将来追加 HW) も拾う
-  for (const alt of alternates) {
-    if (alt && alt.available !== false) return String(alt.id || "");
-  }
-  return "";
-}
+export { V2_SUPPORTED_PRESET_CODECS, ENCODER_PROFILE, presetEncoderInfo, readPresetVideoArg };
 
 // 書き出しプリセットの一覧 (全体設定 videoExport.presets、ffmpeg 対応状況付き)。
 function allPresets() {
@@ -198,7 +152,7 @@ export function applyExportOptionsPresetUI() {
       engineWrap.hidden = false;
       // HW がある場合は default を HW にする (Recommended ラベル付き)。
       // alternateEncoders 配列内で available=true の HW を優先順に 1 つ選ぶ。
-      const defaultHwId = _pickDefaultHwEngine(alternates);
+      const defaultHwId = pickDefaultHwEngine(alternates);
       const softwareOpt = document.createElement("option");
       softwareOpt.value = "";
       softwareOpt.textContent = `ソフトウェア（${preset.videoCodec} / CPU）`;

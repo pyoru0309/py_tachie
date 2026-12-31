@@ -23,7 +23,7 @@ import {
 import { fetchGlobalConfig } from "./global-settings.js";
 import { updateSelectedCutFromCurrent, saveScenario } from "./scenario-actions.js";
 import { toDiskScenario } from "./scenario.js";
-import { isWebcodecsH264Supported, probeH264Accel } from "./export/webcodecs-encoder.js";
+import { buildExportConfig, decideTransport } from "./export/export-config.js";
 
 // プラットフォーム情報を 1 行に要約する (ログのプラットフォーム行用)。Mac/Win や
 // GPU の違いが書き出しログだけで切り分けられるよう、OS 推定 + ブラウザ + 論理コア数 +
@@ -50,37 +50,6 @@ function _describePlatform() {
     }
   } catch (_) { /* ignore */ }
   return parts.length ? parts.join(" / ") : "(unknown)";
-}
-
-// WebCodecs 高速経路を使う transport を決める。H.264 mp4 preset かつ「高速書き出し」
-// ON かつブラウザが H.264 エンコード対応のときだけ "webcodecs-h264"。それ以外
-// (透過/ProRes/PNG, H.265, 非対応ブラウザ, トグル OFF) は従来の "rawrgba"。
-// フォールバック理由は onLog に出して切り分けやすくする。
-async function _decideTransport(formValues, width, height, onLog) {
-  if (formValues.fastWebcodecs === false) {
-    onLog("高速書き出し OFF: 従来方式 (生 RGBA) で書き出します");
-    return "rawrgba";
-  }
-  const preset = formValues.preset || {};
-  const isH264Mp4 =
-    String(preset.videoCodec || "") === "libx264"
-    && !preset.alpha
-    && String(preset.extension || ".mp4").toLowerCase() === ".mp4";
-  if (!isH264Mp4) {
-    onLog("このプリセットは高速書き出し非対応 (H.264 mp4 以外): 従来方式で書き出します");
-    return "rawrgba";
-  }
-  const supported = await isWebcodecsH264Supported(width, height);
-  if (!supported) {
-    onLog("このブラウザは WebCodecs H.264 エンコード非対応: 従来方式で書き出します");
-    return "rawrgba";
-  }
-  // HW/SW 対応状況を診断ログに出す (Windows の encode 律速の原因切り分け用)。
-  try {
-    const accel = await probeH264Accel(width, height);
-    onLog(`WebCodecs H.264 accel 対応: ${accel}`);
-  } catch (_) { /* 診断は best-effort */ }
-  return "webcodecs-h264";
 }
 
 async function ensureGlobalConfigLoaded() {
@@ -202,18 +171,9 @@ async function runV2Export(formValues) {
 
   const projectId = state.activeProjectId || "";
   const fps = formValues.fps;
-  const includeVisualizer = true;
-  // v1 互換: alpha プリセット (QT PNG / ProRes 4444) でも bg / videoTrack はそのまま描く。
-  // 「背景を抜いた素材」が欲しいときはカット側で背景を外す運用 (= layerData.background が
-  // null になり、GL 出力の透過領域は alpha=0 で yuva444p10le / rgba にそのまま流れる)。
-  const includeVideoTrack = true;
-  const handshakeExtra = {
-    videoPresetId: formValues.presetId,
-    presetOptions: formValues.presetOptions,
-  };
   const onLog = (line, kind = "info") => appendExportLog(line, kind);
   // フレーム転送方式の決定 (出力は常に 1920x1080)。
-  const transport = await _decideTransport(formValues, 1920, 1080, onLog);
+  const transport = await decideTransport(formValues, 1920, 1080, onLog);
   const t0 = performance.now();
   // phase が "finalizing" 以降になったら、onProgress (frame counter 更新) で
   // ラベルを上書きしないようにする。GL 側のフレーム送信は既に完了しているので
@@ -257,39 +217,13 @@ async function runV2Export(formValues) {
   };
   const shouldAbort = () => exportSession.aborted;
 
-  // 書き出し canvas の表示サイズはCSS、drawing buffer は 1920x1080 (HTML 属性)。
-  // initRenderer が cooperate して setSize する。
-  const baseExportConfig = {
-    width: 1920,
-    height: 1080,
+  const baseExportConfig = buildExportConfig({
+    presetId: formValues.presetId,
+    presetOptions: formValues.presetOptions,
     fps,
-    // encoder は preset 経路でサーバ側に無視されるが、Pydantic Literal を通すため
-    // デフォルト値を一応載せる (handshake validation を通す)。
-    encoder: "h264_videotoolbox",
-    // フレーム転送方式 ("rawrgba" or "webcodecs-h264")。webcodecs はサーバで
-    // ffmpeg copy になり preset codec は無視される。
     transport,
-    // 本線 UI では bg / videoTrack は常に描く (v1 互換)。alpha プリセットで GL 透過
-    // を抜きたい場合はカット側の背景を外す。export-session 内の transparent フラグは
-    // false 固定 (= layerData.background を消さない、hasVideoTrack を残す)。
-    transparent: false,
-    // 透過 codec で readback を高速化する PBO (WebGL2)。fallback は sync。
-    // /v2-export 開発ページの既定 (= 完走実績ある組合せ) に合わせる。pbo3 は GPU 側
-    // バッファ depth が深く writeback が後ろにずれる分、bpThresholdMB=0 と組むと
-    // WS bufferedAmount が前進せず Chromium の送信キューに RGBA 8.29MB/frame が
-    // 詰まり続け、長尺 (例: dj2 約 5500 frame) で 2000 frame 過ぎにタブが落ちる。
-    readbackMode: "pbo2",
-    vflipMode: "ffmpeg",
-    // 全体設定から取得 (= 16/32/64 で速度を試せる)。default 16 は完走実績ある安全側。
-    bpThresholdMB: (() => {
-      const v = Number(state.globalConfig?.config?.videoExport?.bpThresholdMB);
-      return Number.isFinite(v) && v >= 1 ? Math.min(1024, v) : 16;
-    })(),
-    includeVisualizer,
-    includeVideoTrack,
-    leadInSec: 0,
-    ...handshakeExtra,
-  };
+    bpThresholdMB: state.globalConfig?.config?.videoExport?.bpThresholdMB,
+  });
 
   appendExportLog(
     `start: preset=${formValues.presetId} target=${formValues.target} fps=${fps} `
@@ -364,6 +298,7 @@ async function runV2Export(formValues) {
   } else {
     const muxBody = {
       videoPath: done.outputPath,
+      projectId,
       scope: formValues.target === "project" ? "project" : "cut",
       monoToStereo: !!formValues.monoToStereo,
       leadInSec: 0,

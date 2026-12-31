@@ -1655,6 +1655,10 @@ function bindControls() {
     showProjectDashboard().catch((err) => console.error(err));
   });
   elements.dashboardCloseButton.addEventListener("click", hideProjectDashboard);
+  elements.dashboardBundleButton?.addEventListener("click", () => {
+    // 一覧を開く時点で保存は済んでいるが、念のため未発火の自動保存を流してから移る。
+    cancelPendingScenarioSave({ flush: true }).finally(() => { location.href = "/bundle"; });
+  });
   elements.dashboardCreateProjectButton.addEventListener("click", () => {
     openProjectForm("create");
   });
@@ -2095,6 +2099,19 @@ function bindControls() {
   bindAllToolbarOverflow();
 }
 
+// `/?project=<id>` で開かれたら、読み込みの前にそのプロジェクトへ切り替える
+// (まとめ動画の「編集画面で開く」)。URL は元に戻し、再読み込みで切り替わらないようにする。
+async function activateProjectFromQuery() {
+  const projectId = new URLSearchParams(location.search).get("project");
+  if (!projectId) return false;
+  history.replaceState(null, "", location.pathname);
+  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/activate`, { method: "POST" })
+    .catch(() => null);
+  if (response?.ok) return true;
+  showToast(`プロジェクト「${projectId}」を開けませんでした`, "error");
+  return false;
+}
+
 async function init() {
   // 効果プリセットはプロジェクトに依存しないので、起動時に 1 回だけ読む。
   loadEffectPresets();
@@ -2104,6 +2121,7 @@ async function init() {
     .then((r) => (r.ok ? r.json() : { view: "editor" }))
     .catch(() => ({ view: "editor" }));
 
+  const openedFromLink = await activateProjectFromQuery();
   await loadProjects();
   if (!state.activeProjectId && state.projects.length === 0) {
     bindControls();
@@ -2130,7 +2148,7 @@ async function init() {
     }),
     uiStatePromise,
   ]);
-  const desiredView = uiState?.view === "editor" ? "editor" : "dashboard";
+  const desiredView = openedFromLink || uiState?.view === "editor" ? "editor" : "dashboard";
   state.manifest = await manifestResponse.json();
   if (initProjectId && state.manifest?.projectId && state.manifest.projectId !== initProjectId) {
     throw new Error(`manifest project mismatch: expected ${initProjectId}, got ${state.manifest.projectId}`);

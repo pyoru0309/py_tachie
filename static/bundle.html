@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>まとめ動画</title>
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=LINE+Seed+JP:wght@400;700;800&family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/css/tokens.css?v=20260505-v2-export" />
+    <link rel="stylesheet" href="/static/css/base.css?v=20260505-v2-export" />
+    <link rel="stylesheet" href="/static/css/components.css?v=20260505-v2-export" />
+    <link rel="stylesheet" href="/static/css/bundle.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/",
+          "mp4box": "https://cdn.jsdelivr.net/npm/mp4box@0.5.2/+esm"
+        }
+      }
+    </script>
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("splite_anime_theme");
+          var dark = stored
+            ? stored === "dark"
+            : window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+          document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+        } catch (_) {
+          document.documentElement.setAttribute("data-theme", "light");
+        }
+      })();
+    </script>
+  </head>
+  <body class="bundle-body">
+    <header class="bundle-header">
+      <a href="/" id="bundleBack" class="bundle-icon-button" title="プロジェクト一覧へ戻る" aria-label="プロジェクト一覧へ戻る">
+        <span class="msym" aria-hidden="true">arrow_back</span>
+      </a>
+      <input id="bundleTitle" type="text" maxlength="80" aria-label="まとめの名前" />
+      <select id="bundlePicker" aria-label="まとめを開く"></select>
+      <button id="bundleNew" type="button"><span class="msym button-icon" aria-hidden="true">add</span><span>新しいまとめ</span></button>
+      <button id="bundleDelete" type="button" class="bundle-icon-button" title="このまとめを削除" aria-label="このまとめを削除"><span class="msym" aria-hidden="true">delete</span></button>
+      <button type="button" class="bundle-icon-button" data-theme-toggle aria-label="テーマ切替"><span class="msym" aria-hidden="true" data-theme-icon>dark_mode</span></button>
+    </header>
+    <main class="bundle-main">
+      <section class="bundle-panel" aria-label="再生順">
+        <div class="bundle-row bundle-row-head" aria-hidden="true">
+          <span></span><span></span><span></span><span>プロジェクト</span><span class="num">開始</span><span class="num">長さ</span><span></span>
+        </div>
+        <ol id="bundleItems" class="bundle-items"></ol>
+        <p id="bundleEmpty" class="bundle-empty" hidden>プロジェクトを追加すると、上から順につながります。</p>
+        <div class="bundle-foot">
+          <button id="bundleAdd" type="button"><span class="msym button-icon" aria-hidden="true">add</span><span>プロジェクトを追加</span></button>
+          <label id="bundleHomeWrap" class="bundle-home" title="並び順と設定を置く場所です。プロジェクトや動画は動きません"><span>まとめの保管場所</span><select id="bundleHome"></select></label>
+        </div>
+      </section>
+      <aside class="bundle-panel bundle-side">
+        <div id="bundleSettings">
+          <dl class="bundle-facts">
+            <dt>合計</dt><dd id="bundleTotal" class="big"></dd>
+            <dt>プロジェクト</dt><dd id="bundleCount"></dd>
+          </dl>
+          <label>形式<select id="bundlePreset"></select></label>
+          <label class="bundle-check" id="bundleFastWrap"><input id="bundleFast" type="checkbox" /><span>高速書き出し（WebCodecs）</span></label>
+          <label>音声<select id="bundleAudio"></select></label>
+          <label>サンプリング周波数<select id="bundleRate"><option value="48000">48 kHz</option><option value="44100">44.1 kHz</option></select></label>
+          <label>動画の保存先<select id="bundleLocation"></select></label>
+          <dl class="bundle-facts">
+            <dt>作業中に使う容量</dt><dd id="bundlePeak"></dd>
+            <dt>完成ファイル</dt><dd id="bundleFinal"></dd>
+          </dl>
+          <button id="bundleStart" type="button" class="primary-button">まとめて書き出す</button>
+          <button id="bundleFresh" type="button" hidden>最初からやり直す</button>
+          <p id="bundleBlock" class="bundle-problem" hidden></p>
+          <p id="bundleResume" class="bundle-note" hidden></p>
+          <div id="bundleResult" class="bundle-result" hidden></div>
+        </div>
+        <div id="bundleRunning" hidden>
+          <div id="bundleStage" class="bundle-stage"></div>
+          <dl class="bundle-facts">
+            <dt>全体</dt><dd id="bundlePercent" class="big"></dd>
+            <dt>いま</dt><dd id="bundleNow"></dd>
+          </dl>
+          <div class="bundle-bar"><i id="bundleBar"></i></div>
+          <button id="bundleStop" type="button"><span class="msym button-icon" aria-hidden="true">stop</span><span>中止</span></button>
+          <p class="bundle-note">このタブを表示したままにしてください。別のタブの裏に回すと遅くなります。</p>
+          <p class="bundle-note">途中で止まっても、完了したパートは残ります。次は続きから書き出せます。</p>
+        </div>
+        <details class="bundle-log"><summary>ログ</summary><textarea id="bundleLog" readonly></textarea></details>
+      </aside>
+    </main>
+    <dialog id="bundlePick" class="settings-dialog bundle-pick">
+      <div class="settings-panel">
+        <h3>プロジェクトを追加</h3>
+        <input id="bundleSearch" type="search" placeholder="名前で絞り込む" aria-label="名前で絞り込む" />
+        <div id="bundlePickList" class="bundle-pick-list"></div>
+        <div class="bundle-pick-end">
+          <button id="bundlePickCancel" type="button">キャンセル</button>
+          <button id="bundlePickOk" type="button" class="primary-button" disabled>追加</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="bundleFolder" class="settings-dialog bundle-pick">
+      <div class="settings-panel">
+        <h3>動画の保存先を選ぶ</h3>
+        <div id="bundlePlaces" class="bundle-places"></div>
+        <div class="bundle-path">
+          <button id="bundleFolderUp" type="button" class="bundle-icon-button" title="上のフォルダへ" aria-label="上のフォルダへ"><span class="msym" aria-hidden="true">arrow_upward</span></button>
+          <input id="bundleFolderPath" type="text" spellcheck="false" aria-label="フォルダの場所" title="場所を直接入力して Enter でも開けます" />
+        </div>
+        <div id="bundleFolderList" class="bundle-pick-list"></div>
+        <p id="bundleFolderNote" class="bundle-note"></p>
+        <div class="bundle-pick-end">
+          <button id="bundleFolderCancel" type="button">キャンセル</button>
+          <button id="bundleFolderOk" type="button" class="primary-button">このフォルダに保存</button>
+        </div>
+      </div>
+    </dialog>
+    <div id="toastRegion" class="toast-region" aria-live="polite"></div>
+    <script type="module" src="/static/js/bundle/main.js"></script>
+  </body>
+</html>

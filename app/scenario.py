@@ -17,7 +17,7 @@ from .character_deform import (
     normalize_character_sway,
 )
 from .timecode import PROJECT_FPS, sec_to_frames
-from .utils import ProjectContext, current_project, write_project_file
+from .utils import ProjectContext, current_project, write_json_atomic, write_project_file
 
 
 def _nfc(value: Any) -> str:
@@ -3147,14 +3147,13 @@ def ensure_scenario(manifest: dict[str, Any], ctx: ProjectContext | None = None)
     ctx = ctx or current_project()
     ctx.scenario_path.parent.mkdir(parents=True, exist_ok=True)
     if ctx.scenario_path.exists():
-        with ctx.scenario_path.open("r", encoding="utf-8") as handle:
-            scenario = json.load(handle)
+        raw = ctx.scenario_path.read_text(encoding="utf-8")
+        scenario = json.loads(raw)
         normalized = normalize_scenario(scenario, manifest)
-        if normalized != scenario:
-            with ctx.scenario_path.open("w", encoding="utf-8") as handle:
-                json.dump(normalized, handle, ensure_ascii=False, indent=2)
+        # 読んでから正規化する間に保存されていたら書き戻さない (新しい編集を消さない)。
+        if normalized != scenario and ctx.scenario_path.read_text(encoding="utf-8") == raw:
+            write_json_atomic(ctx.scenario_path, normalized)
         return normalized
     scenario = default_scenario(manifest)
-    with ctx.scenario_path.open("w", encoding="utf-8") as handle:
-        json.dump(scenario, handle, ensure_ascii=False, indent=2)
+    write_json_atomic(ctx.scenario_path, scenario)
     return scenario

@@ -326,6 +326,29 @@ def _get_project_file_lock(project_id: str) -> threading.Lock:
     return lock
 
 
+def write_json_atomic(path: Path, data: Any) -> None:
+    """JSON を置き換え保存する (tmp → os.replace)。
+
+    ``open("w")`` は書き終わるまで空や書きかけのファイルが見え、並行して読んだ側が
+    JSONDecodeError になる (まとめ動画の書き出し中に編集画面が開いていると踏む)。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                # Windows は、誰かが開いている瞬間のファイルを置き換えられない。
+                if attempt == 4:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def read_project_file(ctx: ProjectContext) -> dict[str, Any]:
     """``project.json`` を読む。並列書き込み中の "瞬間 0 バイト" を回避する safety net 付き。
 

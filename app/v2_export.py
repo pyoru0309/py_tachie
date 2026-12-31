@@ -36,7 +36,7 @@ from pathlib import Path
 from statistics import mean
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 
 from .assets import asset_url
@@ -60,7 +60,7 @@ from .paths import OUTPUT_DIR
 from .project_locations import find_project_location, load_locations
 from .render import safe_asset_path
 from .timecode import PROJECT_FPS
-from .utils import current_project
+from .utils import ProjectContext, current_project, project_context
 
 _log = app_logger("v2_export")
 from .scenario import ensure_scenario, resolve_effective_scene
@@ -184,8 +184,18 @@ def _allowed_output_roots() -> list[Path]:
     return roots
 
 
+# まとめ動画が、利用者の選んだフォルダに作った作業フォルダ。サーバ側だけが登録し、
+# 選んだフォルダ全体は開放しない。
+_extra_output_dirs: set[Path] = set()
+
+
+def allow_output_dir(path: Path) -> None:
+    _extra_output_dirs.add(path.resolve(strict=False))
+
+
 def _is_allowed_output_path(path: Path) -> bool:
-    return any(_is_inside(path, root) for root in _allowed_output_roots())
+    roots = [*_allowed_output_roots(), *_extra_output_dirs]
+    return any(_is_inside(path, root) for root in roots)
 
 
 def _resolve_output_path(
@@ -1286,8 +1296,18 @@ def compute_cut_beat_maps(
     return {"scene": maps[0][1], "byChar": by_char}
 
 
+def _export_project(project_id: str) -> ProjectContext:
+    """書き出し対象のプロジェクト。指定が無いときだけ、開いているプロジェクトを使う。"""
+    if not project_id:
+        return current_project()
+    ctx = project_context(project_id)
+    if not ctx.project_file.exists():
+        raise HTTPException(status_code=404, detail="Project not found")
+    return ctx
+
+
 @router.get("/api/v2/export/plan")
-def get_export_plan() -> dict:
+def get_export_plan(projectId: str = "") -> dict:
     """multi-cut export 用の frame budget + sceneBackground まとめ。
 
     シナリオ全体を 1 つの mp4 に書き出すクライアントが、各シーンの:
@@ -1314,8 +1334,10 @@ def get_export_plan() -> dict:
           ...
         ]
       }
+
+    projectId を渡すとそのプロジェクト、省略すると開いているプロジェクトを対象にする。
     """
-    ctx = current_project()
+    ctx = _export_project(projectId)
     manifest = ensure_manifest(ctx)
     scenario = ensure_scenario(manifest, ctx)
 
@@ -1404,6 +1426,8 @@ class ExportMuxRequest(BaseModel):
     # シナリオ範囲。"project" は scenario 全体、"cut" は単一カット (cutId 必須)。
     scope: Literal["project", "cut"] = "project"
     cutId: Optional[str] = None
+    # 対象プロジェクト。省略時は開いているプロジェクト。
+    projectId: str = ""
     # mono → stereo 変換 (= ffmpeg `-ac 2`)。v1 既定と一致。
     monoToStereo: bool = True
     # 音声コーデック。MP4 は AAC のみ (リニア PCM は再生・編集ソフトの多くが読めない)。
@@ -1441,6 +1465,7 @@ def _build_project_mux_command(
     lead_in_sec: float = 0.0,
     audio_codec: str = "aac",
     audio_sample_rate: int = 48000,
+    audio_only_raw: bool = False,
 ) -> tuple[list[str], bool]:
     """シナリオ全体の音声を映像に mux する ffmpeg コマンドを組み立てる。
 
@@ -1449,6 +1474,9 @@ def _build_project_mux_command(
     オーディオ inputs。
 
     戻り値: (cmd, has_audio)。has_audio=False なら anullsrc で無音 mux する。
+
+    ``audio_only_raw`` は映像を含めず、音声だけを生の PCM (ヘッダ無し) で書き出す
+    (まとめ動画のパート用。audio_codec は pcm_s16le / pcm_s24le)。
     """
     ffmpeg = ffmpeg_executable()
     cmd: list[str] = [
@@ -1828,7 +1856,10 @@ def _build_project_mux_command(
         input_count += 1
         cmd += ["-map", "0:v", "-map", f"{silence_idx}:a"]
 
-    cmd += ["-c:v", "copy"]
+    if audio_only_raw:
+        del cmd[cmd.index("0:v") - 1:cmd.index("0:v") + 1]  # "-map 0:v"
+    else:
+        cmd += ["-c:v", "copy"]
     # 音声: AAC はビットレート指定、リニア PCM (mov のみ) は 16bit / 24bit。
     # 周波数は明示する (合成は 48kHz。44.1kHz ならここで 1 回だけ変換)。
     if audio_codec in ("pcm_s16le", "pcm_s24le"):
@@ -1842,6 +1873,8 @@ def _build_project_mux_command(
     # 各シーンを尺で apad/atrim、無音 = anullsrc の -t)。-shortest はバッファの都合で
     # 映像を数フレーム手前で切ることがある (174.958s → 174.875s = 2 フレーム欠けを
     # 実測、2026-09-27)。
+    if audio_only_raw:
+        cmd += ["-f", audio_codec.removeprefix("pcm_")]
     cmd += [str(output_path)]
     return cmd, has_audio
 
@@ -1876,7 +1909,7 @@ def post_export_mux(req: ExportMuxRequest) -> dict:
         explicit_output = False
 
     # 3) シナリオ取得 (cut scope なら _make_single_cut_scene で 1 scene に変換)
-    ctx = current_project()
+    ctx = _export_project(req.projectId)
     manifest = ensure_manifest(ctx)
     scenario = ensure_scenario(manifest, ctx)
 

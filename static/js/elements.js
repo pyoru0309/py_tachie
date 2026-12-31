@@ -708,6 +708,7 @@ export const elements = {
   controlTabs: document.querySelectorAll("[data-control-tab]"),
   controlPanes: document.querySelectorAll("[data-control-pane]"),
   openAssetManagerButton: document.querySelector("#openAssetManagerButton"),
+  dashboardBundleButton: document.querySelector("#dashboardBundleButton"),
   dashboardAssetManagerButton: document.querySelector("#dashboardAssetManagerButton"),
   assetManagerDialog: document.querySelector("#assetManagerDialog"),
   assetManagerTree: document.querySelector("#assetManagerTree"),
